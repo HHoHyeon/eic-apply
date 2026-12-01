@@ -627,10 +627,6 @@ const DOC_STYLE = `
     .addr { font-size: 13pt; font-weight: 700; margin-top: 10px; }
     .note { font-size: 9pt; margin-top: 4px; }
     .meta { font-size: 8.5pt; color:#555; text-align:right; margin-bottom: 4px; }
-    .cbox { padding: 8px 10px; }
-    .cbox-h { font-weight: 700; text-align: center; margin-bottom: 6px; }
-    .cbox-t { white-space: pre-wrap; line-height: 1.6; }
-    .cbox-c { text-align: right; margin-top: 6px; font-weight: 700; }
     .page + .page { break-before: page; page-break-before: always; }
     @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } .page + .page { margin-top: 40px; border-top: 2px dashed #bbb; padding-top: 30px; } }
     @media print { .noprint { display:none; } }`;
@@ -676,9 +672,7 @@ function submissionPageHtml(s, sigUrl) {
     ${longs.map((x) => `<tr><th>${esc(x.label)}</th><td class="long" colspan="3">${
       x.type === 'file' ? esc(valueText(x, s.data[x.id]) || '첨부 없음') : esc(valueText(x, s.data[x.id]))}</td></tr>`).join('')}
     ${others.map((x) => `<tr><th>${esc(x.label)}</th><td colspan="3">${s.data[x.id] === true ? '☑ 동의함' : '☐ 동의하지 않음'}</td></tr>`).join('')}
-    ${boxes.map((x) => `<tr><td colspan="4" class="cbox"><div class="cbox-h">[ ${esc(x.label)} ]</div>
-      <div class="cbox-t">${esc(x.text || '')}</div>
-      <div class="cbox-c">${s.data[x.id] === true ? '☑' : '☐'} 위 내용을 확인하였습니다.</div></td></tr>`).join('')}
+    ${boxes.map((x) => `<tr><th>${esc(x.label)}</th><td colspan="3">${s.data[x.id] === true ? '☑ 확인함' : '☐ 확인하지 않음'}</td></tr>`).join('')}
     <tr><td colspan="4" class="sign">
       ${pledge ? `<div style="text-align:left">${esc(pledge.text || pledge.label)} ${s.data[pledge.id] === true ? '(☑ 동의)' : ''}</div>` : ''}
       ${boxes.length ? '<div>위와 같이 지원신청서를 제출합니다.</div>' : ''}
@@ -1113,7 +1107,7 @@ function fieldEditor(f, i, open) {
         ${isInput || t === 'file' ? `<label><input type="checkbox" data-k="ai" ${f.ai ? 'checked' : ''} ${t === 'file' ? 'disabled' : ''}> AI 평가 포함</label>` : ''}
         ${['text', 'tel', 'number'].includes(t) ? `<label><input type="checkbox" data-k="sensitive" ${f.sensitive ? 'checked' : ''}> 민감정보(가림 표시)</label>` : ''}
         ${t === 'file' ? `<label><input type="checkbox" data-k="multiple" ${f.multiple ? 'checked' : ''}> 여러 파일</label>` : ''}
-        ${t === 'agree' ? `<label title="신청서 출력 시 [ 제목 ] 칸으로 따로 표시하고, 서명란에는 '위와 같이 제출합니다'만 표시"><input type="checkbox" data-k="box" ${f.box ? 'checked' : ''}> 출력 시 별도 확인 칸으로 표시</label>` : ''}
+        ${t === 'agree' ? `<label title="신청서 출력 시 동의 내용 없이 '제목 | ☑ 확인함' 한 줄로 표시하고, 서명란에는 '위와 같이 제출합니다'만 표시"><input type="checkbox" data-k="box" ${f.box ? 'checked' : ''}> 출력 시 확인 여부만 표시(내용은 작성 화면에만)</label>` : ''}
       </div>
       <div class="full"><label>다른 항목이 입력되면 필수 (선택)</label><select data-k="requiredWith"><option value="">사용 안 함</option>${others.map((o) =>
         `<option value="${esc(o.id)}" ${f.requiredWith === o.id ? 'selected' : ''}>${esc(o.label)} (${esc(o.id)})</option>`).join('')}</select></div>` : ''}
