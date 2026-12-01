@@ -65,6 +65,12 @@ const supabaseApi = {
     const rows = check(await c.rpc('submit_application', { p_form_id: formId, p_data: data, p_pin: pin || null }));
     return Array.isArray(rows) ? rows[0] : rows;
   },
+  async findMySubmissions(studentId, name, pin) {
+    const c = await sb();
+    const r = check(await c.rpc('find_my_submissions', { p_student_id: studentId, p_name: name, p_pin: pin }));
+    if (!r || !r.ok) throw new Error((r && r.error) || '조회하지 못했습니다.');
+    return r.items;
+  },
   async getMySubmission(receiptNo, name, pin) {
     const c = await sb();
     const r = check(await c.rpc('get_my_submission', { p_receipt_no: receiptNo, p_name: name, p_pin: pin }));
@@ -227,7 +233,7 @@ const store = {
 };
 
 // 데모 데이터 버전: 양식 기본값을 바꾸면 올려서 이전 미리보기 데이터를 새 양식으로 교체
-const DEMO_VERSION = '2026-12-01-r7';
+const DEMO_VERSION = '2026-12-01-r8';
 
 function sampleSubs(f) {
   const now = Date.now();
@@ -239,19 +245,19 @@ function sampleSubs(f) {
     created_at: new Date(now - i * 3600e3).toISOString(), updated_at: new Date(now - i * 3600e3).toISOString(),
   });
   return [
-    mk(1, { name: '예시학생A', dept: '전기전자공학과', student_id: '20240001', phone: '010-0000-0001', email: 'a@example.com',
+    mk(1, { name: '예시학생A', dept: '전기전자공학과', student_id: '2024000001', phone: '010-0000-0001', email: 'a@example.com',
       linked: '캡스톤디자인 수업에서 스마트팜 환경센서 모듈을 설계하고, 교내 작품전시회에서 장려상을 받았습니다. 아두이노와 라즈베리파이를 활용한 데이터 수집 경험이 있습니다.',
       motive: '임베디드 시스템 분야로 취업하고 싶어 실무 중심 교육이 필요하다고 느꼈습니다. 센서 데이터 처리 역량을 더 키우고자 지원합니다.',
       plan: '프로그램에서 배운 IoT 통신 기술을 졸업작품에 적용해 원격 모니터링 기능을 추가하고, 결과를 공모전에 출품할 예정입니다.' }, 18),
-    mk(2, { name: '예시학생B', dept: '기계공학과', student_id: '20240002', phone: '010-0000-0002', email: 'b@example.com',
+    mk(2, { name: '예시학생B', dept: '기계공학과', student_id: '2024000002', phone: '010-0000-0002', email: 'b@example.com',
       linked: '창업동아리에서 3D프린터를 활용한 보조기구 시제품을 제작했습니다.',
       motive: '제품 설계 역량을 높이고 싶습니다.',
       plan: '시제품을 개선하겠습니다.' }, 16),
-    mk(3, { name: '예시학생C', dept: '컴퓨터공학과', student_id: '20240003', phone: '010-0000-0003', email: 'c@example.com',
+    mk(3, { name: '예시학생C', dept: '컴퓨터공학과', student_id: '2024000003', phone: '010-0000-0003', email: 'c@example.com',
       linked: '교과 프로젝트로 웹 기반 출결 관리 시스템을 팀으로 개발했고 백엔드 API를 맡았습니다. 학과 해커톤에 참가해 본선에 진출했습니다.',
       motive: 'AI 서비스 개발 과정을 직접 경험해 보고 싶고, 팀 프로젝트에서 부족했던 배포·운영 경험을 쌓고자 지원합니다.',
       plan: '참여 후 학습한 내용을 바탕으로 학과 공지 요약 챗봇을 개발해 학생들이 사용할 수 있도록 배포할 예정입니다. 개발 과정은 결과보고서로 공유하겠습니다.' }, null),
-    mk(4, { name: '예시학생D', dept: '전기전자공학과', student_id: '20240004', phone: '010-0000-0004', email: 'd@example.com',
+    mk(4, { name: '예시학생D', dept: '전기전자공학과', student_id: '2024000004', phone: '010-0000-0004', email: 'd@example.com',
       linked: '전공 실습에서 PLC 제어 실습을 수행했습니다.',
       motive: '자동화 분야에 관심이 있어 지원합니다. 현장 장비를 직접 다뤄 보고 싶습니다.',
       plan: '관련 자격증 취득에 활용하고, 졸업 후 자동화 설비 기업 취업을 준비하겠습니다.' }, 15),
@@ -372,6 +378,21 @@ const demoApi = {
     };
     const subs = store.get('subs', []); subs.push(row); store.set('subs', subs);
     return { id: row.id, receipt_no };
+  },
+  async findMySubmissions(studentId, name, pin) {
+    const all = store.get('subs', []).filter((x) => String(x.data.student_id || '').trim() === String(studentId).trim()
+      && String(x.data.name || '').trim() === String(name).trim());
+    const hit = all.filter((x) => x.edit_pin && x.edit_pin === pin);
+    if (!hit.length) {
+      throw new Error(all.length && all.every((x) => !x.edit_pin)
+        ? '수정 비밀번호 없이 접수된 신청서입니다. 담당자에게 문의하세요.'
+        : '학번·성명·수정 비밀번호가 일치하는 신청서가 없습니다.');
+    }
+    const forms = demoForms();
+    return hit.sort((a, b) => b.created_at.localeCompare(a.created_at)).map((x) => {
+      const f = forms.find((y) => y.id === x.form_id) || {};
+      return { receipt_no: x.receipt_no, form_title: f.title || '', created_at: x.created_at, status: f.show_result ? x.status : 'submitted' };
+    });
   },
   async getMySubmission(receiptNo, name, pin) {
     const s = demoOwner(receiptNo, name, pin);

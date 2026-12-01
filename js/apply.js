@@ -79,7 +79,7 @@ function renderForm() {
       ${form.addressee ? `<p style="text-align:center;font-weight:700;margin:22px 0 4px">${esc(form.addressee)}</p>` : ''}
       ${edit ? '' : `<div class="pinbox">
         <b>수정 비밀번호</b> <span class="req">*</span>
-        <div class="help">제출 후 <b>접수번호 + 성명 + 이 비밀번호</b>로 제출 내용과 결과를 확인하고, 접수 기간 중(검토 시작 전)에는 수정할 수 있습니다. 6자 이상, 잊지 않도록 따로 적어 두세요.</div>
+        <div class="help">제출 후 <b>학번 + 성명 + 이 비밀번호</b>로 제출 내용과 결과를 확인하고, 접수 기간 중(검토 시작 전)에는 수정할 수 있습니다. 6자 이상, 잊지 않도록 따로 적어 두세요.</div>
         <div class="fgrid">
           <div class="field half" data-id="__pin"><label class="lbl" for="pin">비밀번호</label><input id="pin" type="password" autocomplete="new-password" minlength="6" maxlength="30"><div class="err"></div></div>
           <div class="field half" data-id="__pin2"><label class="lbl" for="pin2">비밀번호 확인</label><input id="pin2" type="password" autocomplete="new-password" maxlength="30"><div class="err"></div></div>
@@ -95,6 +95,7 @@ function renderForm() {
     if (f.type === 'signature') sigPads[f.id] = makeSigPad(qs(`#sig-${cssId(f.id)}`));
     if (f.type === 'file') { fileState[f.id] = []; bindFile(f); }
   });
+  const sidInput = qs('#f-student_id'); if (sidInput) digitsOnly(sidInput);
   qsa('textarea[maxlength]').forEach((t) => {
     const c = t.parentElement.querySelector('.counter');
     const upd = () => { c.textContent = `${t.value.length} / ${t.maxLength}자`; };
@@ -133,7 +134,8 @@ function renderField(f, draft) {
       return wrap(`<textarea id="f-${id}" name="${esc(f.id)}"${ph}${ml}>${val}</textarea>${f.maxLength ? '<div class="counter"></div>' : ''}`);
     case 'text': case 'email': case 'tel': case 'number': case 'date': {
       const type = f.type === 'text' ? 'text' : f.type;
-      return wrap(`<input id="f-${id}" name="${esc(f.id)}" type="${type}" value="${val}"${ph}${ml}${f.type === 'tel' ? ' inputmode="tel"' : ''}>`);
+      const sid = f.id === 'student_id' ? ' inputmode="numeric" autocomplete="off"' : '';
+      return wrap(`<input id="f-${id}" name="${esc(f.id)}" type="${type}" value="${val}"${ph}${sid || ml}${f.type === 'tel' ? ' inputmode="tel"' : ''}>`);
     }
     case 'select':
       return wrap(`<select id="f-${id}" name="${esc(f.id)}"><option value="">선택하세요</option>${(f.options || []).map((o) =>
@@ -307,6 +309,7 @@ function validate(values) {
     } else if (!empty(v)) {
       if (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) msg = '이메일 형식이 올바르지 않습니다.';
       if (f.type === 'tel' && !/^[0-9+\-\s()]{8,20}$/.test(v)) msg = '연락처 형식이 올바르지 않습니다.';
+      if (f.id === 'student_id' && !/^\d{10}$/.test(String(v))) msg = '학번은 숫자 10자리로 입력하세요.';
       if (f.maxLength && typeof v === 'string' && v.length > f.maxLength) msg = `${f.maxLength}자 이내로 입력하세요.`;
     }
     if (msg) firstBad = firstBad || markBad(f.id, msg);
@@ -371,8 +374,8 @@ function renderDone(res, values) {
     <p class="muted">${esc(form.title)}</p>
     <div>접수번호</div>
     <div class="no" id="rno">${esc(res.receipt_no)}</div>
-    <p class="small muted">상단 메뉴 <b>접수 확인·수정</b>에서 <b>접수번호 + 성명(${esc(values.name || '')}) + 수정 비밀번호</b>로 제출 내용과 결과를 확인하고,
-      접수 기간 중(검토 시작 전)에는 수정할 수 있습니다. 접수번호를 캡처해 두세요.</p>
+    <p class="small muted">상단 메뉴 <b>접수 확인·수정</b>에서 <b>학번 + 성명(${esc(values.name || '')}) + 수정 비밀번호</b>로 제출 내용과 결과를 확인하고,
+      접수 기간 중(검토 시작 전)에는 수정할 수 있습니다.</p>
     <div class="actions" style="justify-content:center">
       <button class="btn ghost" id="btn-print">이 화면 인쇄</button>
       <a class="btn ghost" href="apply.html#check">접수 확인·수정</a>
@@ -391,34 +394,45 @@ function renderCheck() {
   edit = null;
   app.innerHTML = `<div class="card" style="max-width:560px;margin:0 auto">
     <h1>접수 확인·수정</h1>
-    <p class="muted small">제출 완료 화면의 접수번호와 성명을 입력하세요. <b>수정 비밀번호</b>까지 넣으면 제출한 내용을 보고, 접수 기간 중에는 수정할 수 있습니다.</p>
+    <p class="muted small">신청할 때 입력한 <b>학번·성명</b>과 직접 정한 <b>수정 비밀번호</b>를 입력하세요. 제출한 내용과 처리 상태를 보고, 접수 기간 중(검토 시작 전)에는 수정할 수 있습니다.</p>
     <form id="chk" class="fgrid" style="grid-template-columns:1fr">
-      <div class="field"><label class="lbl" for="c-no">접수번호</label><input id="c-no" type="text" placeholder="예) 261201-00001" required></div>
+      <div class="field"><label class="lbl" for="c-sid">학번</label><input id="c-sid" type="text" inputmode="numeric" placeholder="숫자 10자리" autocomplete="off" required></div>
       <div class="field"><label class="lbl" for="c-name">성명</label><input id="c-name" type="text" required></div>
-      <div class="field"><label class="lbl" for="c-pin">수정 비밀번호 <span class="small muted">(선택: 내용 보기·수정)</span></label><input id="c-pin" type="password" autocomplete="current-password" maxlength="30"></div>
+      <div class="field"><label class="lbl" for="c-pin">수정 비밀번호</label><input id="c-pin" type="password" autocomplete="current-password" maxlength="30" required></div>
       <div><button class="btn" type="submit">조회</button></div>
     </form><div id="chk-res" style="margin-top:16px"></div></div>`;
+  digitsOnly(qs('#c-sid'));
   qs('#chk').addEventListener('submit', async (e) => {
     e.preventDefault();
     const out = qs('#chk-res');
-    const no = qs('#c-no').value.trim(), name = qs('#c-name').value.trim(), pin = qs('#c-pin').value;
-    if (!no || !name) { toast('접수번호와 성명을 입력하세요.', 'error'); return; }
+    const sid = qs('#c-sid').value.trim(), name = qs('#c-name').value.trim(), pin = qs('#c-pin').value;
+    if (!/^\d{10}$/.test(sid)) { toast('학번은 숫자 10자리로 입력하세요.', 'error'); return; }
+    if (!name || !pin) { toast('성명과 수정 비밀번호를 입력하세요.', 'error'); return; }
     out.innerHTML = '<span class="spinner"></span>';
-    if (pin) {
-      try { await showMine(no, name, pin); } catch (err) { out.innerHTML = `<p style="color:var(--danger)">${nl2br(err.message)}</p>`; }
-      return;
-    }
     try {
-      const r = await api.checkSubmission(no, name);
-      out.innerHTML = r
-        ? `<div class="agree-box"><b>${esc(r.form_title)}</b><br>접수일시: ${esc(fmtDateTime(r.created_at))}<br>상태: <b>${esc(statusText(r.status))}</b>
-           <div class="small muted" style="margin-top:6px">제출 내용 보기·수정은 수정 비밀번호를 함께 입력하세요.</div></div>`
-        : '<p style="color:var(--danger)">일치하는 접수 내역이 없습니다.</p>';
+      const items = await api.findMySubmissions(sid, name, pin);
+      if (items.length === 1) { await showMine(items[0].receipt_no, name, pin); return; }
+      out.innerHTML = `<p class="small muted">신청서가 ${items.length}건 있습니다. 볼 신청서를 고르세요.</p>
+        <div class="cards" style="grid-template-columns:1fr">${items.map((it, i) => `<div class="agree-box">
+          <b>${esc(it.form_title)}</b><br><span class="small muted">접수번호 ${esc(it.receipt_no)} · ${esc(fmtDateTime(it.created_at))} · ${esc(statusText(it.status))}</span>
+          <div style="margin-top:8px"><button type="button" class="btn sm" data-pick="${i}">보기·수정</button></div></div>`).join('')}</div>`;
+      qsa('[data-pick]', out).forEach((b) => b.addEventListener('click', async () => {
+        try { await showMine(items[Number(b.dataset.pick)].receipt_no, name, pin); }
+        catch (err) { toast(err.message, 'error'); }
+      }));
     } catch (err) { out.innerHTML = `<p style="color:var(--danger)">${nl2br(err.message)}</p>`; }
   });
 }
 
-// 본인 신청서 보기 (접수번호 + 성명 + 수정 비밀번호)
+// 숫자만 입력되게 (붙여넣기 포함)
+function digitsOnly(inp) {
+  inp.addEventListener('input', () => {
+    const v = inp.value.replace(/\D/g, '').slice(0, 10);
+    if (v !== inp.value) inp.value = v;
+  });
+}
+
+// 본인 신청서 보기 (학번으로 찾은 접수번호 + 성명 + 수정 비밀번호)
 async function showMine(no, name, pin) {
   const r = await api.getMySubmission(no, name, pin);
   window.scrollTo(0, 0);
