@@ -1,6 +1,6 @@
 // 데이터 계층: Supabase(실서비스) 또는 데모(localStorage) 백엔드
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { defaultForm, contestForm, defaultSite, samplePhoto } from './defaults.js';
+import { defaultForm, contestForm, campForm, defaultSite, samplePhoto } from './defaults.js';
 
 export const MODE = SUPABASE_URL && SUPABASE_ANON_KEY ? 'supabase' : 'demo';
 
@@ -60,10 +60,22 @@ const supabaseApi = {
     }));
     return { path, name, size: file.size, type: file.type || '' };
   },
-  async submit(formId, data) {
+  async submit(formId, data, pin) {
     const c = await sb();
-    const rows = check(await c.rpc('submit_application', { p_form_id: formId, p_data: data }));
+    const rows = check(await c.rpc('submit_application', { p_form_id: formId, p_data: data, p_pin: pin || null }));
     return Array.isArray(rows) ? rows[0] : rows;
+  },
+  async getMySubmission(receiptNo, name, pin) {
+    const c = await sb();
+    const r = check(await c.rpc('get_my_submission', { p_receipt_no: receiptNo, p_name: name, p_pin: pin }));
+    if (!r || !r.ok) throw new Error((r && r.error) || '조회하지 못했습니다.');
+    return r;
+  },
+  async updateMySubmission(receiptNo, name, pin, data) {
+    const c = await sb();
+    const r = check(await c.rpc('update_my_submission', { p_receipt_no: receiptNo, p_name: name, p_pin: pin, p_data: data }));
+    if (!r || !r.ok) throw new Error((r && r.error) || '수정하지 못했습니다.');
+    return r;
   },
   async checkSubmission(receiptNo, name) {
     const c = await sb();
@@ -215,7 +227,7 @@ const store = {
 };
 
 // 데모 데이터 버전: 양식 기본값을 바꾸면 올려서 이전 미리보기 데이터를 새 양식으로 교체
-const DEMO_VERSION = '2026-12-01-r5';
+const DEMO_VERSION = '2026-12-01-r6';
 
 function sampleSubs(f) {
   const now = Date.now();
@@ -262,6 +274,7 @@ function demoForms() {
     forms = [
       { ...defaultForm(), id: uid(), created_at: now, updated_at: now },
       { ...contestForm(), id: uid(), created_at: now, updated_at: now },
+      { ...campForm(), id: uid(), created_at: now, updated_at: now },
     ];
     store.set('forms', forms);
     store.set('subs', sampleSubs(forms[0]));
@@ -287,6 +300,29 @@ function calcTotal(rubric, ai, admin) {
 function isEmpty(v) {
   return v === undefined || v === null || v === false ||
     (typeof v === 'string' && v.trim() === '') || (Array.isArray(v) && v.length === 0);
+}
+
+function demoOpen(f) {
+  if (!f || f.status !== 'open') return false;
+  const now = new Date();
+  return !(f.open_at && now < new Date(f.open_at)) && !(f.close_at && now > new Date(f.close_at));
+}
+
+function demoClean(f, data) {
+  const clean = {};
+  for (const fld of f.fields) {
+    if (fld.type === 'section') continue;
+    if (data[fld.id] !== undefined) clean[fld.id] = data[fld.id];
+    if (fld.required && isEmpty(data[fld.id])) throw new Error('필수 항목이 비어 있습니다: ' + fld.label);
+  }
+  return clean;
+}
+
+function demoOwner(receiptNo, name, pin) {
+  const s = store.get('subs', []).find((x) => x.receipt_no === String(receiptNo).trim() && String(x.data.name || '').trim() === String(name).trim());
+  if (s && !s.edit_pin) throw new Error('수정 비밀번호 없이 접수된 신청서입니다. 담당자에게 문의하세요.');
+  if (!s || s.edit_pin !== pin) throw new Error('접수번호·성명·수정 비밀번호가 일치하지 않습니다.');
+  return s;
 }
 
 const demoApi = {
@@ -319,18 +355,12 @@ const demoApi = {
     store.set('file:' + path, dataUrl);
     return { path, name, size: file.size, type: file.type || '' };
   },
-  async submit(formId, data) {
+  async submit(formId, data, pin) {
     const f = demoForms().find((x) => x.id === formId);
-    if (!f || f.status !== 'open') throw new Error('접수 중인 모집이 아닙니다.');
+    if (!demoOpen(f)) throw new Error(f && f.status === 'open' ? '접수 기간이 아닙니다.' : '접수 중인 모집이 아닙니다.');
     const now = new Date();
-    if (f.open_at && now < new Date(f.open_at)) throw new Error('접수 시작 전입니다.');
-    if (f.close_at && now > new Date(f.close_at)) throw new Error('접수가 마감되었습니다.');
-    const clean = {};
-    for (const fld of f.fields) {
-      if (fld.type === 'section') continue;
-      if (data[fld.id] !== undefined) clean[fld.id] = data[fld.id];
-      if (fld.required && isEmpty(data[fld.id])) throw new Error('필수 항목이 비어 있습니다: ' + fld.label);
-    }
+    if (pin && (pin.length < 6 || pin.length > 30)) throw new Error('수정 비밀번호는 6~30자로 정해 주세요.');
+    const clean = demoClean(f, data);
     const seq = store.get('seq', 0) + 1; store.set('seq', seq);
     const p = (n) => String(n).padStart(2, '0');
     const receipt_no = `${String(now.getFullYear()).slice(2)}${p(now.getMonth() + 1)}${p(now.getDate())}-${String(seq).padStart(5, '0')}`;
@@ -338,9 +368,37 @@ const demoApi = {
       id: uid(), form_id: f.id, receipt_no, data: clean, fields_snapshot: f.fields,
       status: 'submitted', ai_eval: null, admin_scores: {}, admin_comment: '', total_score: null,
       created_at: now.toISOString(), updated_at: now.toISOString(),
+      edit_pin: pin || null, edit_count: 0, edited_at: null, // 데모: 비밀번호를 이 브라우저에만 보관
     };
     const subs = store.get('subs', []); subs.push(row); store.set('subs', subs);
     return { id: row.id, receipt_no };
+  },
+  async getMySubmission(receiptNo, name, pin) {
+    const s = demoOwner(receiptNo, name, pin);
+    const f = demoForms().find((x) => x.id === s.form_id);
+    const open = demoOpen(f);
+    return {
+      ok: true, receipt_no: s.receipt_no, created_at: s.created_at, edited_at: s.edited_at || null, edit_count: s.edit_count || 0,
+      status: f.show_result ? s.status : 'submitted', data: s.data, fields: s.fields_snapshot,
+      editable: open && s.status === 'submitted',
+      reason: !open ? '접수 기간이 끝나 수정할 수 없습니다.' : s.status !== 'submitted' ? '담당자가 검토를 시작하여 수정할 수 없습니다.' : '',
+      form: { id: f.id, slug: f.slug, title: f.title, status: f.status, open_at: f.open_at, close_at: f.close_at,
+        fields: f.fields, addressee: f.addressee, footer_note: f.footer_note, category: f.category },
+    };
+  },
+  async updateMySubmission(receiptNo, name, pin, data) {
+    const s = demoOwner(receiptNo, name, pin);
+    const f = demoForms().find((x) => x.id === s.form_id);
+    if (!demoOpen(f)) throw new Error('접수 기간이 끝나 수정할 수 없습니다.');
+    if (s.status !== 'submitted') throw new Error('담당자가 검토를 시작하여 수정할 수 없습니다.');
+    const clean = demoClean(f, data);
+    const subs = store.get('subs', []);
+    const i = subs.findIndex((x) => x.id === s.id);
+    subs[i] = { ...subs[i], data: clean, fields_snapshot: f.fields, ai_eval: null,
+      edit_count: (subs[i].edit_count || 0) + 1, edited_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+    subs[i].total_score = calcTotal(f.rubric, null, subs[i].admin_scores);
+    store.set('subs', subs);
+    return { ok: true, receipt_no: s.receipt_no };
   },
   async checkSubmission(receiptNo, name) {
     const s = store.get('subs', []).find((x) => x.receipt_no === receiptNo.trim() && String(x.data.name || '').trim() === name.trim());

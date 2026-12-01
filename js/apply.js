@@ -2,7 +2,7 @@ import { api, MODE, resetDemo, photoUrl } from './api.js';
 import { noticeHtml, deadlineLabel } from './notice.js';
 import { ORG_NAME } from './config.js';
 import { STATUS_LABELS } from './defaults.js';
-import { esc, nl2br, qs, qsa, fmtDateTime, formPeriodState, periodText, fmtSize, toast, modeBanner, ask } from './common.js';
+import { esc, nl2br, qs, qsa, fmtDateTime, formPeriodState, periodText, fmtSize, toast, modeBanner, ask, valueText } from './common.js';
 
 const app = qs('#app');
 qs('#org').textContent = ORG_NAME;
@@ -17,6 +17,8 @@ const MAX_FILES = 10;
 let form = null;
 const fileState = {};      // fieldId -> File[]
 const sigPads = {};        // fieldId -> pad
+// 수정 모드: { receipt_no, name, pin, data, keep: {fieldId: [기존 첨부]} }
+let edit = null;
 
 init().catch((e) => {
   app.innerHTML = `<div class="card"><h2>오류</h2><p>${esc(e.message)}</p></div>`;
@@ -54,7 +56,11 @@ function renderForm() {
   document.title = form.title;
   const st = formPeriodState(form);
   const fields = form.fields || [];
-  const draft = loadDraft();
+  const draft = edit ? edit.data : loadDraft();
+  if (edit) {
+    edit.keep = {};
+    fields.filter((f) => f.type === 'file').forEach((f) => { edit.keep[f.id] = Array.isArray(edit.data[f.id]) ? edit.data[f.id].slice() : []; });
+  }
 
   app.innerHTML = `
     <div class="card">
@@ -66,13 +72,21 @@ function renderForm() {
           ${form.description ? `<p style="white-space:pre-line">${esc(form.description)}</p>` : ''}`}
     </div>
     <form class="card" id="apply" novalidate>
-      ${form.notice ? '<h2>참여 신청서</h2>' : ''}
+      ${edit ? `<div class="agree-box caution" style="margin-bottom:16px"><b>신청서 수정 중</b> · 접수번호 ${esc(edit.receipt_no)}<br><span class="small">고칠 부분을 바꾼 뒤 맨 아래 <b>수정 내용 제출</b>을 누르세요. 첨부파일은 그대로 두거나 지우고 새로 올릴 수 있습니다.</span></div>` : form.notice ? '<h2>참여 신청서</h2>' : ''}
       ${st.open ? '' : `<p class="center" style="color:var(--danger);font-weight:700">현재 ${esc(st.label)} 상태로 제출할 수 없습니다.</p>`}
       <div class="fgrid">${fields.map((f) => renderField(f, draft)).join('')}</div>
       ${form.footer_note ? `<p class="small muted" style="margin-top:22px;white-space:pre-line">${esc(form.footer_note)}</p>` : ''}
       ${form.addressee ? `<p style="text-align:center;font-weight:700;margin:22px 0 4px">${esc(form.addressee)}</p>` : ''}
+      ${edit ? '' : `<div class="pinbox">
+        <b>수정 비밀번호</b> <span class="req">*</span>
+        <div class="help">제출 후 <b>접수번호 + 성명 + 이 비밀번호</b>로 제출 내용과 결과를 확인하고, 접수 기간 중(검토 시작 전)에는 수정할 수 있습니다. 6자 이상, 잊지 않도록 따로 적어 두세요.</div>
+        <div class="fgrid">
+          <div class="field half" data-id="__pin"><label class="lbl" for="pin">비밀번호</label><input id="pin" type="password" autocomplete="new-password" minlength="6" maxlength="30"><div class="err"></div></div>
+          <div class="field half" data-id="__pin2"><label class="lbl" for="pin2">비밀번호 확인</label><input id="pin2" type="password" autocomplete="new-password" maxlength="30"><div class="err"></div></div>
+        </div></div>`}
       <div class="actions" style="justify-content:center;margin-top:22px">
-        <button class="btn lg" type="submit" ${st.open ? '' : 'disabled'}>제출하기</button>
+        ${edit ? '<button class="btn ghost lg" type="button" id="btn-cancel-edit">취소</button>' : ''}
+        <button class="btn lg" type="submit" ${st.open ? '' : 'disabled'}>${edit ? '수정 내용 제출' : '제출하기'}</button>
       </div>
     </form>`;
 
@@ -90,12 +104,13 @@ function renderForm() {
   const formEl = qs('#apply');
   formEl.addEventListener('input', (e) => {
     const fld = e.target.closest('.field'); if (fld) fld.classList.remove('invalid');
-    saveDraft(collectValues());
+    if (!edit) saveDraft(collectValues());
   });
   formEl.addEventListener('pointerdown', (e) => {
     const fld = e.target.closest('.field'); if (fld && e.target.tagName === 'CANVAS') fld.classList.remove('invalid');
   });
-  formEl.addEventListener('change', () => saveDraft(collectValues()));
+  formEl.addEventListener('change', () => { if (!edit) saveDraft(collectValues()); });
+  qs('#btn-cancel-edit')?.addEventListener('click', () => { const e = edit; edit = null; showMine(e.receipt_no, e.name, e.pin); });
   formEl.addEventListener('submit', onSubmit);
 }
 
@@ -136,13 +151,14 @@ function renderField(f, draft) {
         <ul class="filelist" id="fl-${id}"></ul>`);
     case 'agree':
       return `<div class="field" data-id="${esc(f.id)}">
-        <div class="lbl" style="font-weight:600;margin-bottom:6px">${esc(f.label)}${req}</div>${help}
-        <div class="agree-box">${f.text ? `<div class="txt">${esc(f.text)}</div>` : ''}
-          <label><input type="checkbox" id="f-${id}" name="${esc(f.id)}" ${dv === true ? 'checked' : ''}> 위 내용을 확인하였으며 동의합니다.</label>
+        <div class="lbl" style="font-weight:600;margin-bottom:6px">${f.box ? `[ ${esc(f.label)} ]` : esc(f.label)}${req}</div>${help}
+        <div class="agree-box ${f.box ? 'caution' : ''}">${f.text ? `<div class="txt">${esc(f.text)}</div>` : ''}
+          <label><input type="checkbox" id="f-${id}" name="${esc(f.id)}" ${dv === true ? 'checked' : ''}> ${f.box ? '위 내용을 확인하였습니다.' : '위 내용을 확인하였으며 동의합니다.'}</label>
         </div><div class="err"></div></div>`;
     case 'signature':
       return `<div class="field" data-id="${esc(f.id)}">
         <div class="lbl" style="font-weight:600;margin-bottom:6px">${esc(f.label)}${req}</div>${help || '<div class="help">아래 칸에 마우스나 손가락으로 서명하거나, 서명 이미지 파일(PNG·JPG)을 올려 주세요.</div>'}
+        ${edit && dv && dv.path ? '<div class="help" style="color:var(--ok)">✔ 이미 제출한 서명이 있습니다. 비워 두면 기존 서명을 그대로 쓰고, 새로 서명하면 바뀝니다.</div>' : ''}
         <div class="sig-box" id="sig-${id}"><canvas></canvas><div class="ph">여기에 서명</div><img class="sig-preview" alt="업로드한 서명" hidden></div>
         <div class="sig-actions actions">
           <button type="button" class="btn ghost sm" data-sig-clear="${esc(f.id)}">다시 쓰기</button>
@@ -159,25 +175,33 @@ function bindFile(f) {
   const id = cssId(f.id);
   const input = qs(`#f-${id}`);
   const list = qs(`#fl-${id}`);
+  const keep = () => (edit && edit.keep[f.id]) || [];
   const draw = () => {
-    list.innerHTML = fileState[f.id].map((file, i) =>
-      `<li>📎 ${esc(file.name)} <span class="muted">(${fmtSize(file.size)})</span>
+    list.innerHTML = keep().map((x, i) =>
+      `<li>📎 ${esc(x.name)} <span class="muted">(${fmtSize(x.size)} · 제출한 파일)</span>
+       <button type="button" class="iconbtn" data-keep="${i}">삭제</button></li>`).join('') +
+      fileState[f.id].map((file, i) =>
+      `<li>📎 ${esc(file.name)} <span class="muted">(${fmtSize(file.size)}${edit ? ' · 새 파일' : ''})</span>
        <button type="button" class="iconbtn" data-rm="${i}">삭제</button></li>`).join('');
   };
+  draw();
   input.addEventListener('change', () => {
     const picked = Array.from(input.files || []);
     for (const file of picked) {
       if (file.size > MAX_FILE) { toast(`${file.name}: 10MB를 초과하여 제외했습니다.`, 'error'); continue; }
-      if (f.multiple) fileState[f.id].push(file); else fileState[f.id] = [file];
+      if (f.multiple) fileState[f.id].push(file); else { fileState[f.id] = [file]; if (edit) edit.keep[f.id] = []; }
       input.closest('.field').classList.remove('invalid');
     }
-    if (fileState[f.id].length > MAX_FILES) { fileState[f.id] = fileState[f.id].slice(0, MAX_FILES); toast(`최대 ${MAX_FILES}개까지 첨부할 수 있습니다.`, 'error'); }
+    const room = MAX_FILES - keep().length;
+    if (fileState[f.id].length > room) { fileState[f.id] = fileState[f.id].slice(0, Math.max(0, room)); toast(`최대 ${MAX_FILES}개까지 첨부할 수 있습니다.`, 'error'); }
     input.value = '';
     draw();
   });
   list.addEventListener('click', (e) => {
     const i = e.target.getAttribute('data-rm');
     if (i !== null) { fileState[f.id].splice(Number(i), 1); draw(); }
+    const k = e.target.getAttribute('data-keep');
+    if (k !== null) { edit.keep[f.id].splice(Number(k), 1); draw(); }
   });
 }
 
@@ -257,6 +281,17 @@ function empty(v) {
   return v === undefined || v === null || v === false || (typeof v === 'string' && v.trim() === '') || (Array.isArray(v) && !v.length);
 }
 
+function existingSig(f) {
+  const v = edit && edit.data[f.id];
+  return v && v.path ? v : null;
+}
+
+function markBad(id, msg) {
+  const el = qs(`.field[data-id="${CSS.escape(id)}"]`);
+  if (el) { el.classList.add('invalid'); el.querySelector('.err').textContent = msg; }
+  return el;
+}
+
 function validate(values) {
   let firstBad = null;
   qsa('.field.invalid').forEach((e) => e.classList.remove('invalid'));
@@ -264,20 +299,22 @@ function validate(values) {
     if (f.type === 'section') continue;
     let msg = '';
     let v = values[f.id];
-    if (f.type === 'file') v = fileState[f.id];
-    if (f.type === 'signature') v = sigPads[f.id] && !sigPads[f.id].isEmpty() ? 'x' : '';
+    if (f.type === 'file') v = [...((edit && edit.keep[f.id]) || []), ...(fileState[f.id] || [])];
+    if (f.type === 'signature') v = (sigPads[f.id] && !sigPads[f.id].isEmpty()) || existingSig(f) ? 'x' : '';
     const required = f.required || (f.requiredWith && !empty(values[f.requiredWith]));
     if (required && empty(v)) {
-      msg = f.type === 'agree' ? '동의가 필요합니다.' : f.type === 'signature' ? '서명이 필요합니다.' : '필수 입력 항목입니다.';
+      msg = f.type === 'agree' ? '확인(동의)이 필요합니다.' : f.type === 'signature' ? '서명이 필요합니다.' : '필수 입력 항목입니다.';
     } else if (!empty(v)) {
       if (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) msg = '이메일 형식이 올바르지 않습니다.';
       if (f.type === 'tel' && !/^[0-9+\-\s()]{8,20}$/.test(v)) msg = '연락처 형식이 올바르지 않습니다.';
       if (f.maxLength && typeof v === 'string' && v.length > f.maxLength) msg = `${f.maxLength}자 이내로 입력하세요.`;
     }
-    if (msg) {
-      const el = qs(`.field[data-id="${CSS.escape(f.id)}"]`);
-      if (el) { el.classList.add('invalid'); el.querySelector('.err').textContent = msg; firstBad = firstBad || el; }
-    }
+    if (msg) firstBad = firstBad || markBad(f.id, msg);
+  }
+  if (!edit) {
+    const p1 = qs('#pin').value, p2 = qs('#pin2').value;
+    if (p1.length < 6) firstBad = firstBad || markBad('__pin', '6자 이상으로 정해 주세요.');
+    else if (p1 !== p2) firstBad = firstBad || markBad('__pin2', '비밀번호가 서로 다릅니다.');
   }
   if (firstBad) { firstBad.scrollIntoView({ behavior: 'smooth', block: 'center' }); return false; }
   return true;
@@ -287,27 +324,42 @@ async function onSubmit(e) {
   e.preventDefault();
   const values = collectValues();
   if (!validate(values)) { toast('입력 내용을 확인해 주세요.', 'error'); return; }
-  if (!(await ask('제출 후에는 수정할 수 없습니다. 제출하시겠습니까?', { okText: '제출' }))) return;
+  const msg = edit
+    ? '수정한 내용으로 다시 제출합니다. 진행할까요?'
+    : '제출하시겠습니까?\n제출 후에도 접수 기간 중(검토 시작 전)에는 "접수 확인·수정"에서 고칠 수 있습니다.';
+  if (!(await ask(msg, { okText: edit ? '수정 제출' : '제출' }))) return;
   const btn = qs('#apply button[type=submit]');
+  const label = btn.textContent;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> 제출 중…';
   try {
     for (const f of form.fields || []) {
       if (f.type === 'file') {
-        const uploaded = [];
+        const uploaded = edit ? [...(edit.keep[f.id] || [])] : [];
         for (const file of fileState[f.id] || []) uploaded.push(await api.uploadFile(form.id, file));
         values[f.id] = uploaded;
       }
-      if (f.type === 'signature' && sigPads[f.id] && !sigPads[f.id].isEmpty()) {
-        const { blob, name } = await sigPads[f.id].getFile();
-        values[f.id] = await api.uploadFile(form.id, blob, name);
+      if (f.type === 'signature') {
+        if (sigPads[f.id] && !sigPads[f.id].isEmpty()) {
+          const { blob, name } = await sigPads[f.id].getFile();
+          values[f.id] = await api.uploadFile(form.id, blob, name);
+        } else if (existingSig(f)) values[f.id] = existingSig(f);
       }
     }
-    const res = await api.submit(form.id, values);
+    if (edit) {
+      const e2 = edit;
+      await api.updateMySubmission(e2.receipt_no, e2.name, e2.pin, values);
+      edit = null;
+      toast('수정 내용을 제출했습니다.', 'ok');
+      // 성명을 고쳤으면 새 성명으로 다시 조회
+      await showMine(e2.receipt_no, values.name || e2.name, e2.pin);
+      return;
+    }
+    const res = await api.submit(form.id, values, qs('#pin').value);
     clearDraft();
     renderDone(res, values);
   } catch (err) {
-    btn.disabled = false; btn.textContent = '제출하기';
+    btn.disabled = false; btn.textContent = label;
     toast('제출 실패: ' + err.message, 'error');
   }
 }
@@ -319,37 +371,89 @@ function renderDone(res, values) {
     <p class="muted">${esc(form.title)}</p>
     <div>접수번호</div>
     <div class="no" id="rno">${esc(res.receipt_no)}</div>
-    <p class="small muted">접수번호와 성명(${esc(values.name || '')})으로 접수 여부를 확인할 수 있습니다. 화면을 캡처해 두세요.</p>
+    <p class="small muted">상단 메뉴 <b>접수 확인·수정</b>에서 <b>접수번호 + 성명(${esc(values.name || '')}) + 수정 비밀번호</b>로 제출 내용과 결과를 확인하고,
+      접수 기간 중(검토 시작 전)에는 수정할 수 있습니다. 접수번호를 캡처해 두세요.</p>
     <div class="actions" style="justify-content:center">
       <button class="btn ghost" id="btn-print">이 화면 인쇄</button>
+      <a class="btn ghost" href="apply.html#check">접수 확인·수정</a>
       <a class="btn" href="index.html">홈으로</a>
     </div></div>`;
   qs('#btn-print').addEventListener('click', () => window.print());
 }
 
 // ---------------------------------------------------------------------
-// 접수 확인
+// 접수 확인·수정
 // ---------------------------------------------------------------------
+function statusText(st) { return st === 'submitted' ? '접수 완료' : STATUS_LABELS[st] || st; }
+
 function renderCheck() {
-  document.title = '접수 확인';
-  app.innerHTML = `<div class="card" style="max-width:520px;margin:0 auto">
-    <h1>접수 확인</h1><p class="muted small">제출 완료 화면의 접수번호와 성명을 입력하세요.</p>
+  document.title = '접수 확인·수정';
+  edit = null;
+  app.innerHTML = `<div class="card" style="max-width:560px;margin:0 auto">
+    <h1>접수 확인·수정</h1>
+    <p class="muted small">제출 완료 화면의 접수번호와 성명을 입력하세요. <b>수정 비밀번호</b>까지 넣으면 제출한 내용을 보고, 접수 기간 중에는 수정할 수 있습니다.</p>
     <form id="chk" class="fgrid" style="grid-template-columns:1fr">
       <div class="field"><label class="lbl" for="c-no">접수번호</label><input id="c-no" type="text" placeholder="예) 261201-00001" required></div>
       <div class="field"><label class="lbl" for="c-name">성명</label><input id="c-name" type="text" required></div>
+      <div class="field"><label class="lbl" for="c-pin">수정 비밀번호 <span class="small muted">(선택: 내용 보기·수정)</span></label><input id="c-pin" type="password" autocomplete="current-password" maxlength="30"></div>
       <div><button class="btn" type="submit">조회</button></div>
     </form><div id="chk-res" style="margin-top:16px"></div></div>`;
   qs('#chk').addEventListener('submit', async (e) => {
     e.preventDefault();
     const out = qs('#chk-res');
-    const no = qs('#c-no').value.trim(), name = qs('#c-name').value.trim();
+    const no = qs('#c-no').value.trim(), name = qs('#c-name').value.trim(), pin = qs('#c-pin').value;
     if (!no || !name) { toast('접수번호와 성명을 입력하세요.', 'error'); return; }
     out.innerHTML = '<span class="spinner"></span>';
+    if (pin) {
+      try { await showMine(no, name, pin); } catch (err) { out.innerHTML = `<p style="color:var(--danger)">${nl2br(err.message)}</p>`; }
+      return;
+    }
     try {
       const r = await api.checkSubmission(no, name);
       out.innerHTML = r
-        ? `<div class="agree-box"><b>${esc(r.form_title)}</b><br>접수일시: ${esc(fmtDateTime(r.created_at))}<br>상태: <b>${esc(r.status === 'submitted' ? '접수 완료' : STATUS_LABELS[r.status] || r.status)}</b></div>`
+        ? `<div class="agree-box"><b>${esc(r.form_title)}</b><br>접수일시: ${esc(fmtDateTime(r.created_at))}<br>상태: <b>${esc(statusText(r.status))}</b>
+           <div class="small muted" style="margin-top:6px">제출 내용 보기·수정은 수정 비밀번호를 함께 입력하세요.</div></div>`
         : '<p style="color:var(--danger)">일치하는 접수 내역이 없습니다.</p>';
     } catch (err) { out.innerHTML = `<p style="color:var(--danger)">${nl2br(err.message)}</p>`; }
+  });
+}
+
+// 본인 신청서 보기 (접수번호 + 성명 + 수정 비밀번호)
+async function showMine(no, name, pin) {
+  const r = await api.getMySubmission(no, name, pin);
+  window.scrollTo(0, 0);
+  document.title = '내 신청서';
+  const fields = (r.fields || []).filter((f) => f.type !== 'section');
+  const val = (f) => {
+    const v = r.data[f.id];
+    if (f.type === 'agree') return v === true ? '☑ 확인(동의)함' : '☐';
+    const t = valueText(f, v);
+    return t ? nl2br(t) : '<span class="muted">-</span>';
+  };
+  app.innerHTML = `<div class="card" style="max-width:820px;margin:0 auto">
+    <h1>내 신청서</h1>
+    <p class="muted">${esc(r.form.title)}</p>
+    <table class="n-info">
+      <tr><th>접수번호</th><td>${esc(r.receipt_no)}</td></tr>
+      <tr><th>접수일시</th><td>${esc(fmtDateTime(r.created_at))}</td></tr>
+      ${r.edited_at ? `<tr><th>최종 수정</th><td>${esc(fmtDateTime(r.edited_at))} (${Number(r.edit_count) || 0}회 수정)</td></tr>` : ''}
+      <tr><th>처리 상태</th><td><b>${esc(statusText(r.status))}</b>${r.status === 'submitted' ? '<div class="small muted">선발 결과는 담당자가 공개하면 이곳에 표시됩니다.</div>' : ''}</td></tr>
+    </table>
+    <div class="actions" style="margin:16px 0">
+      ${r.editable ? '<button class="btn" id="btn-edit">수정하기</button>' : `<span class="small" style="color:var(--warn)">${esc(r.reason || '수정할 수 없습니다.')}</span>`}
+      <button class="btn ghost" id="btn-print">인쇄</button>
+      <button class="btn ghost" id="btn-back">다른 접수 조회</button>
+    </div>
+    <h2>제출 내용</h2>
+    <table class="n-info">${fields.map((f) => `<tr><th>${esc(f.label)}</th><td>${val(f)}</td></tr>`).join('')}</table>
+  </div>`;
+  qs('#btn-print').addEventListener('click', () => window.print());
+  qs('#btn-back').addEventListener('click', renderCheck);
+  qs('#btn-edit')?.addEventListener('click', () => {
+    form = r.form;
+    edit = { receipt_no: r.receipt_no, name: String(r.data.name || name), pin, data: JSON.parse(JSON.stringify(r.data)) };
+    Object.keys(fileState).forEach((k) => delete fileState[k]);
+    renderForm();
+    window.scrollTo(0, 0);
   });
 }

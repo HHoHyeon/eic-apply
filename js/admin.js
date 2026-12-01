@@ -1,6 +1,6 @@
 import { api, MODE, resetDemo, photoUrl } from './api.js';
 import { ORG_NAME } from './config.js';
-import { FIELD_TYPES, STATUS_LABELS, CATEGORY_LABELS, defaultForm, contestForm, defaultSite } from './defaults.js';
+import { FIELD_TYPES, STATUS_LABELS, CATEGORY_LABELS, defaultForm, contestForm, campForm, defaultSite } from './defaults.js';
 import { parseDocument } from './docparse.js';
 import { extractNotice, mergeNotice, noticeHtml, scheduleHtml } from './notice.js';
 import {
@@ -154,10 +154,11 @@ async function createForm(base) {
       choices: [
         { value: 'program', label: '프로그램 참여신청 (기본 지원신청서 양식)' },
         { value: 'contest', label: '대회 신청 (대회 참가신청서 예시 양식)' },
+        { value: 'camp', label: '시험 운영: 제주형 스마트팩토리 캠프 (계획안 샘플로 만든 공고·양식)' },
       ],
     });
     if (!r) return;
-    tpl = r.choice === 'contest' ? contestForm() : defaultForm();
+    tpl = r.choice === 'contest' ? contestForm() : r.choice === 'camp' ? campForm() : defaultForm();
     title = r.value.trim() || tpl.title;
   } else {
     title = await ask('새 모집 제목을 입력하세요', { input: base.title + ' (복사본)' });
@@ -497,7 +498,7 @@ function openDetail(id) {
   dr.innerHTML = `
     <div class="head">
       <b style="font-size:17px">${esc(s.data.name || '')}</b>
-      <span class="muted small">${esc(s.receipt_no)} · ${esc(fmtDateTime(s.created_at))}</span>
+      <span class="muted small">${esc(s.receipt_no)} · ${esc(fmtDateTime(s.created_at))}${s.edit_count ? ` · 학생 수정 ${Number(s.edit_count)}회(최종 ${esc(fmtDateTime(s.edited_at))})` : ''}</span>
       <span style="flex:1"></span>
       <select id="d-status" style="width:auto">${Object.entries(STATUS_LABELS).map(([k, v]) =>
         `<option value="${k}" ${s.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
@@ -626,6 +627,10 @@ const DOC_STYLE = `
     .addr { font-size: 13pt; font-weight: 700; margin-top: 10px; }
     .note { font-size: 9pt; margin-top: 4px; }
     .meta { font-size: 8.5pt; color:#555; text-align:right; margin-bottom: 4px; }
+    .cbox { padding: 8px 10px; }
+    .cbox-h { font-weight: 700; text-align: center; margin-bottom: 6px; }
+    .cbox-t { white-space: pre-wrap; line-height: 1.6; }
+    .cbox-c { text-align: right; margin-top: 6px; font-weight: 700; }
     .page + .page { break-before: page; page-break-before: always; }
     @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } .page + .page { margin-top: 40px; border-top: 2px dashed #bbb; padding-top: 30px; } }
     @media print { .noprint { display:none; } }`;
@@ -652,8 +657,10 @@ function submissionPageHtml(s, sigUrl) {
   const halves = snap.filter((x) => x.width === 'half' && x.type !== 'section');
   const longs = snap.filter((x) => x.width !== 'half' && !['section', 'agree', 'signature'].includes(x.type));
   const agrees = snap.filter((x) => x.type === 'agree');
-  const pledge = agrees.length ? agrees[agrees.length - 1] : null;
-  const others = agrees.filter((x) => x !== pledge);
+  const boxes = agrees.filter((x) => x.box);
+  // [주의 및 제출 사항 확인] 칸이 있으면 서명란은 "위와 같이 제출합니다"만, 없으면 기존처럼 마지막 동의 문구를 서명란에 표시
+  const pledge = boxes.length ? null : (agrees.length ? agrees[agrees.length - 1] : null);
+  const others = agrees.filter((x) => x !== pledge && !x.box);
   const cell = (x) => x.sensitive ? esc(s.data[x.id] || '') : esc(valueText(x, s.data[x.id]));
   const pairRows = [];
   for (let i = 0; i < halves.length; i += 2) {
@@ -669,8 +676,12 @@ function submissionPageHtml(s, sigUrl) {
     ${longs.map((x) => `<tr><th>${esc(x.label)}</th><td class="long" colspan="3">${
       x.type === 'file' ? esc(valueText(x, s.data[x.id]) || '첨부 없음') : esc(valueText(x, s.data[x.id]))}</td></tr>`).join('')}
     ${others.map((x) => `<tr><th>${esc(x.label)}</th><td colspan="3">${s.data[x.id] === true ? '☑ 동의함' : '☐ 동의하지 않음'}</td></tr>`).join('')}
+    ${boxes.map((x) => `<tr><td colspan="4" class="cbox"><div class="cbox-h">[ ${esc(x.label)} ]</div>
+      <div class="cbox-t">${esc(x.text || '')}</div>
+      <div class="cbox-c">${s.data[x.id] === true ? '☑' : '☐'} 위 내용을 확인하였습니다.</div></td></tr>`).join('')}
     <tr><td colspan="4" class="sign">
       ${pledge ? `<div style="text-align:left">${esc(pledge.text || pledge.label)} ${s.data[pledge.id] === true ? '(☑ 동의)' : ''}</div>` : ''}
+      ${boxes.length ? '<div>위와 같이 지원신청서를 제출합니다.</div>' : ''}
       <div>${esc(fmtDateKo(s.created_at))}</div>
       <div>지원자 : <b>${esc(s.data.name || '')}</b> ${sigUrl ? `<img src="${esc(sigUrl)}" alt="서명">` : '(서명)'}</div>
       ${f.addressee ? `<div class="addr">${esc(f.addressee)}</div>` : ''}
@@ -1102,6 +1113,7 @@ function fieldEditor(f, i, open) {
         ${isInput || t === 'file' ? `<label><input type="checkbox" data-k="ai" ${f.ai ? 'checked' : ''} ${t === 'file' ? 'disabled' : ''}> AI 평가 포함</label>` : ''}
         ${['text', 'tel', 'number'].includes(t) ? `<label><input type="checkbox" data-k="sensitive" ${f.sensitive ? 'checked' : ''}> 민감정보(가림 표시)</label>` : ''}
         ${t === 'file' ? `<label><input type="checkbox" data-k="multiple" ${f.multiple ? 'checked' : ''}> 여러 파일</label>` : ''}
+        ${t === 'agree' ? `<label title="신청서 출력 시 [ 제목 ] 칸으로 따로 표시하고, 서명란에는 '위와 같이 제출합니다'만 표시"><input type="checkbox" data-k="box" ${f.box ? 'checked' : ''}> 출력 시 별도 확인 칸으로 표시</label>` : ''}
       </div>
       <div class="full"><label>다른 항목이 입력되면 필수 (선택)</label><select data-k="requiredWith"><option value="">사용 안 함</option>${others.map((o) =>
         `<option value="${esc(o.id)}" ${f.requiredWith === o.id ? 'selected' : ''}>${esc(o.label)} (${esc(o.id)})</option>`).join('')}</select></div>` : ''}
