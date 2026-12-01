@@ -1399,6 +1399,7 @@ async function publishPlan(status) {
       fields: tpl.fields, rubric: tpl.rubric, tiebreak: tpl.tiebreak || [], ai_instructions: tpl.ai_instructions || '',
       addressee: tpl.addressee || '', footer_note: tpl.footer_note || '', show_result: false,
       select_count: cap,
+      activity_period: activity_period || '', location: location || '',
       notice: { summary, overview, schedule, notes, activity_period, location, plan_file },
     };
     const saved = await api.saveForm(form);

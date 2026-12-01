@@ -194,25 +194,8 @@ function campSchedule() {
 }
 
 export function campForm() {
-  const fields = defaultFields().filter((f) => !['note', 'linked', 'linked_files', 'pledge', 'privacy', 'signature', 'sec_agree'].includes(f.id));
-  const at = (id) => fields.findIndex((f) => f.id === id);
-  fields.splice(at('phone'), 0, { id: 'grade', type: 'select', label: '학년', required: true, width: 'half', ai: false, options: ['1학년', '2학년', '3학년', '4학년(전공심화)'] });
-  fields.find((f) => f.id === 'gender').help = '숙소 배정에 사용합니다.';
-  fields.splice(at('motive'), 0, { id: 'related', type: 'textarea', label: '스마트팩토리·자동화 관련 경험', required: true, ai: true, maxLength: 2000,
-    help: '관련 교과목 수강, 캡스톤디자인·프로젝트, 자격증, 현장실습 등. 없으면 "없음"이라고 적어 주세요.' });
-  fields.find((f) => f.id === 'plan').help = '캠프에서 보고 배운 스마트팩토리 기술을 전공 수업·졸업작품·진로 준비에 어떻게 활용할지 적어 주세요.';
-  fields.push(
-    { id: 'sec_confirm', type: 'section', label: '참가 확인 및 서명', text: '' },
-    { id: 'schedule_ok', type: 'agree', label: '일정 및 집결 장소 확인', required: true, ai: false,
-      text: '기간: 2026. 11. 19.(목) ~ 11. 21.(토) / 2박 3일\n집결: 1일차 13:00까지 제주한라대학교 신관동 1층 Learning 5.0 Space\n위 일정과 집결 장소를 확인하였으며 캠프에 참여할 수 있습니다.' },
-    { id: 'pledge', type: 'agree', box: true, label: '주의 및 제출 사항 확인', required: true, ai: false,
-      text: RESULT_REPORT_NOTICE + '\n3. 캠프 일정은 사정에 따라 다소 변경될 수 있습니다.\n4. 준비물: 개인 세면도구, 여벌 옷, 필기도구 등 개인물품' },
-    { id: 'privacy', type: 'agree', label: '개인정보 수집·이용 동의', required: true, ai: false,
-      text: '수집 항목: 성명, 학과, 학번, 학년, 연락처, 성별, 이메일\n수집 목적: 캠프 참가자 선발 및 운영(숙소 배정 포함), 주관기관 참가 신청, 결과 안내\n보유 기간: 사업 종료 후 5년\n위 개인정보 수집·이용에 동의하지 않을 수 있으나, 동의하지 않을 경우 지원이 제한됩니다.' },
-    { id: 'signature', type: 'signature', label: '지원자 서명', required: true, ai: false },
-  );
-  const rubric = defaultRubric();
-  rubric.find((r) => r.id === 'r_fit').description = '전공 및 스마트팩토리·자동화 관련 경험과 캠프 내용(스마트팩토리 산업체 견학, AI 활용 스마트 제조혁신 교육)의 연관성';
+  // 신청 항목·평가 기준은 기본 지원신청서와 똑같이 고정 (필요하면 관리자가 양식 편집에서 직접 수정)
+  const base = defaultForm();
   return {
     slug: 'jeju-smartfactory-camp-test',
     category: 'program',
@@ -221,14 +204,14 @@ export function campForm() {
     status: 'draft',
     open_at: null,
     close_at: null,
-    fields,
-    rubric,
-    tiebreak: defaultTiebreak(),
+    fields: base.fields,
+    rubric: base.rubric,
+    tiebreak: base.tiebreak,
     select_count: 0,
     activity_period: '2026. 11. 19.(목) ~ 11. 21.(토) / 2박 3일',
     location: '라온호텔앤리조트 (제주 한림읍) · 산업체 견학',
     period_note: '',
-    ai_instructions: '전문대학 공학계열 재학생 대상 「제주형 스마트팩토리 캠프」(스마트팩토리 산업체 견학, AI 활용 스마트 제조혁신 교육, 2박 3일) 참가 학생 선발 평가입니다. 글의 분량보다 내용의 구체성과 사실성을 중시하고, 근거 없이 높은 점수를 주지 마세요.\n- 프로그램 적합성: 학과(전공)와 스마트팩토리·자동화 관련 경험을 근거로 평가\n- 지원동기: 지원동기 항목을 근거로 평가\n- 활용계획: 활용계획 항목을 근거로 평가',
+    ai_instructions: base.ai_instructions,
     addressee: '명지전문대학 공학기술교육혁신센터장 귀하',
     footer_note: '※ 참고사항 : 필요 서류는 주관기관에 의해 변경될 수 있음',
     show_result: false,
