@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>공학기술교육혁신센터</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%231f4e8c%22/%3E%3Cpath d=%22M9 9h14v3H9zm0 6h14v3H9zm0 6h9v3H9z%22 fill=%22white%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="home">
+<div id="banner"></div>
+<header class="topbar">
+  <div class="inner">
+    <a class="org" id="org" href="index.html" style="opacity:1;text-decoration:none"></a>
+    <span class="spacer"></span>
+    <nav class="topnav">
+      <a href="#program" data-go="program">프로그램 참여신청</a>
+      <a href="#contest" data-go="contest">대회 신청</a>
+      <a href="apply.html#check">접수 확인</a>
+    </nav>
+  </div>
+</header>
+
+<section class="hero" aria-label="학생 활동 사진">
+  <div class="slides" id="slides"></div>
+  <div class="hero-text">
+    <h1 id="hero-title"></h1>
+    <p id="hero-desc"></p>
+    <div class="actions">
+      <a class="btn lg light" href="#program" data-go="program">프로그램 참여신청</a>
+      <a class="btn lg outline-light" href="#contest" data-go="contest">대회 신청</a>
+    </div>
+  </div>
+  <button class="slide-nav prev" id="prev" aria-label="이전 사진">‹</button>
+  <button class="slide-nav next" id="next" aria-label="다음 사진">›</button>
+  <div class="slide-foot"><span id="caption" class="caption"></span><span class="dots" id="dots"></span></div>
+</section>
+
+<main class="wrap wide">
+  <section class="card" id="apply-section">
+    <h2 class="sec-title">신청하기</h2>
+    <div class="tabs big" role="tablist">
+      <button role="tab" data-tab="program" id="tab-program">프로그램 참여신청</button>
+      <button role="tab" data-tab="contest" id="tab-contest">대회 신청</button>
+    </div>
+    <div id="list" class="cards"><p class="muted center"><span class="spinner"></span> 불러오는 중…</p></div>
+  </section>
+
+  <section class="card">
+    <h2 class="sec-title">학생 활동 사진</h2>
+    <div class="gallery" id="gallery"></div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="inner">
+    <div><b id="foot-org"></b><div id="contact" class="small"></div></div>
+    <a href="admin.html" class="small">관리자</a>
+  </div>
+</footer>
+<script type="module" src="js/home.js"></script>
+</body>
+</html>

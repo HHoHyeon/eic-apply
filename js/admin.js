@@ -1,0 +1,1256 @@
+import { api, MODE, resetDemo, photoUrl } from './api.js';
+import { ORG_NAME } from './config.js';
+import { FIELD_TYPES, STATUS_LABELS, CATEGORY_LABELS, defaultForm, contestForm, defaultSite } from './defaults.js';
+import { parseDocument } from './docparse.js';
+import { extractNotice, mergeNotice, noticeHtml, scheduleHtml } from './notice.js';
+import {
+  esc, nl2br, qs, qsa, fmtDateTime, fmtDateKo, toLocalInput, fromLocalInput, mask, fmtSize,
+  valueText, formPeriodState, toast, modeBanner, ask,
+} from './common.js';
+
+const app = qs('#app');
+qs('#org').textContent = ORG_NAME;
+qs('#banner').innerHTML = modeBanner(MODE, 'admin');
+qs('#demo-reset')?.addEventListener('click', async () => {
+  if (await ask('데모 데이터(제출 내역·양식·메인 화면 수정)를 모두 지우고 처음 상태로 되돌릴까요?', { okText: '초기화' })) { resetDemo(); location.reload(); }
+});
+
+const S = {
+  forms: [],
+  formId: null,
+  draft: null,        // 편집 중인 양식 사본
+  dirty: false,
+  subs: [],
+  tab: 'subs',
+  filter: { q: '', status: '' },
+  sort: { key: 'rank', dir: 1 },
+  batchRunning: false,
+};
+
+const TEXTLIKE = ['text', 'textarea', 'email', 'tel', 'number', 'date', 'select', 'radio', 'checkbox'];
+
+boot();
+
+async function boot() {
+  try {
+    const sess = await api.getSession();
+    if (sess && (await api.isAdmin())) return start(sess);
+  } catch (e) { console.error(e); }
+  renderLogin();
+}
+
+function renderLogin(msg = '') {
+  qs('#who').textContent = '';
+  qs('#btn-logout').hidden = true;
+  app.innerHTML = `<div class="card login">
+    <h1>관리자 로그인</h1>
+    ${MODE === 'demo' ? '<p class="small muted">데모 모드: 아무 이메일 / 비밀번호 <b>demo</b></p>' : ''}
+    <form id="login" class="fgrid" style="grid-template-columns:1fr">
+      <div class="field"><label class="lbl" for="l-email">이메일</label><input id="l-email" type="email" autocomplete="username" required></div>
+      <div class="field"><label class="lbl" for="l-pw">비밀번호</label><input id="l-pw" type="password" autocomplete="current-password" required></div>
+      ${msg ? `<p style="color:var(--danger);margin:0">${esc(msg)}</p>` : ''}
+      <div><button class="btn" type="submit" style="width:100%;justify-content:center">로그인</button></div>
+    </form></div>`;
+  qs('#login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = qs('#login button'); btn.disabled = true;
+    try {
+      await api.signIn(qs('#l-email').value.trim(), qs('#l-pw').value);
+      start(await api.getSession());
+    } catch (err) { renderLogin(err.message); }
+  });
+}
+
+async function start(sess) {
+  qs('#who').textContent = sess.email;
+  const lo = qs('#btn-logout');
+  lo.hidden = false;
+  lo.onclick = async () => { await api.signOut(); location.reload(); };
+  window.addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+  await loadForms();
+}
+
+async function loadForms(selectId) {
+  S.forms = await api.listForms();
+  if (!S.forms.length) {
+    const f = await api.saveForm({ ...defaultForm(), status: 'draft' });
+    S.forms = [f];
+    toast('기본 신청서 양식을 만들었습니다. 내용 확인 후 상태를 "접수중"으로 바꾸세요.');
+  }
+  const keep = selectId || S.formId;
+  S.formId = S.forms.some((f) => f.id === keep) ? keep : S.forms[0].id;
+  await selectForm(S.formId);
+}
+
+async function selectForm(id) {
+  S.formId = id;
+  S.draft = JSON.parse(JSON.stringify(S.forms.find((f) => f.id === id)));
+  S.dirty = false;
+  S.subs = await api.listSubmissions(id);
+  render();
+}
+
+function current() { return S.forms.find((f) => f.id === S.formId); }
+
+function render() {
+  const f = current();
+  const st = formPeriodState(f);
+  const global = S.tab === 'plan' || S.tab === 'site';
+  app.innerHTML = `
+    <div class="toolbar">
+      <select id="sel-form" aria-label="모집 선택" style="min-width:320px">${S.forms.map((x) =>
+        `<option value="${esc(x.id)}" ${x.id === S.formId ? 'selected' : ''}>[${esc(x.category === 'contest' ? '대회' : '프로그램')}] ${esc(x.title)}</option>`).join('')}</select>
+      <span class="pill ${st.open ? '' : 'closed'}">${esc(st.label)}</span>
+      <a class="btn ghost sm" href="apply.html?f=${encodeURIComponent(f.slug)}" target="_blank" rel="noopener">신청 페이지 열기</a>
+      <button class="btn ghost sm" id="btn-copylink">신청 링크 복사</button>
+      <span class="spacer" style="flex:1"></span>
+      <button class="btn ghost sm" id="btn-new">새 모집</button>
+      <button class="btn ghost sm" id="btn-dup">현재 모집 복제</button>
+    </div>
+    <div class="tabs">
+      <button data-tab="subs" class="${S.tab === 'subs' ? 'active' : ''}">접수 현황 (${S.subs.length})</button>
+      <button data-tab="builder" class="${S.tab === 'builder' ? 'active' : ''}">양식·공고 편집</button>
+      <button data-tab="rubric" class="${S.tab === 'rubric' ? 'active' : ''}">평가 기준·AI</button>
+      <span class="tab-sep"></span>
+      <button data-tab="plan" class="${S.tab === 'plan' ? 'active' : ''}">＋ 계획안으로 공고 만들기</button>
+      <button data-tab="site" class="${S.tab === 'site' ? 'active' : ''}">메인 화면</button>
+    </div>
+    ${global ? '' : ''}
+    <div id="tab-body"></div>`;
+  qs('#sel-form').addEventListener('change', async (e) => {
+    const to = e.target.value; e.target.value = S.formId;
+    if (S.dirty && !(await ask('저장하지 않은 변경사항이 있습니다. 이동할까요?'))) return;
+    e.target.value = to;
+    if (global) S.tab = 'subs';
+    selectForm(to);
+  });
+  qs('#btn-copylink').addEventListener('click', async () => {
+    const url = new URL(`apply.html?f=${encodeURIComponent(f.slug)}`, location.href).href;
+    try { await navigator.clipboard.writeText(url); toast('복사했습니다: ' + url, 'ok'); }
+    catch (_) { await ask('아래 링크를 복사하세요', { input: url }); }
+  });
+  qs('#btn-new').addEventListener('click', () => createForm(null));
+  qs('#btn-dup').addEventListener('click', () => createForm(current()));
+  qsa('.tabs button').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.tab === S.tab) return;
+    if (S.dirty && !(await ask('저장하지 않은 변경사항이 있습니다. 이동할까요?'))) return;
+    if (S.dirty) { S.draft = JSON.parse(JSON.stringify(current())); S.dirty = false; }
+    S.site = null;
+    S.tab = b.dataset.tab; render();
+  }));
+  if (S.tab === 'subs') renderSubs();
+  if (S.tab === 'builder') renderBuilder();
+  if (S.tab === 'rubric') renderRubric();
+  if (S.tab === 'plan') renderPlan();
+  if (S.tab === 'site') renderSite();
+}
+
+async function createForm(base) {
+  if (S.dirty && !(await ask('저장하지 않은 변경사항이 있습니다. 계속할까요?'))) return;
+  let title, tpl = base;
+  if (!base) {
+    const r = await ask('새 모집 만들기', {
+      input: '', okText: '만들기',
+      choices: [
+        { value: 'program', label: '프로그램 참여신청 (기본 지원신청서 양식)' },
+        { value: 'contest', label: '대회 신청 (대회 참가신청서 예시 양식)' },
+      ],
+    });
+    if (!r) return;
+    tpl = r.choice === 'contest' ? contestForm() : defaultForm();
+    title = r.value.trim() || tpl.title;
+  } else {
+    title = await ask('새 모집 제목을 입력하세요', { input: base.title + ' (복사본)' });
+    if (!title) return;
+  }
+  const copy = JSON.parse(JSON.stringify(tpl));
+  delete copy.id; delete copy.created_at; delete copy.updated_at;
+  copy.title = title;
+  copy.slug = 'form-' + Date.now().toString(36);
+  copy.status = 'draft';
+  try {
+    const f = await api.saveForm(copy);
+    S.tab = 'builder';
+    await loadForms(f.id);
+    toast('새 모집을 만들었습니다(비공개). 양식을 확인 후 공개하세요.', 'ok');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// =====================================================================
+// 접수 현황
+// =====================================================================
+function rubricOf() { return current().rubric || []; }
+
+function aiTotal(s) {
+  if (!s.ai_eval || !Array.isArray(s.ai_eval.scores)) return null;
+  const ids = new Set(rubricOf().map((r) => r.id));
+  return s.ai_eval.scores.filter((x) => ids.has(x.id)).reduce((a, x) => a + (Number(x.score) || 0), 0);
+}
+
+function finalScore(s, rid) {
+  const a = s.admin_scores ? s.admin_scores[rid] : undefined;
+  if (a !== undefined && a !== null && a !== '') return Number(a);
+  const x = s.ai_eval && Array.isArray(s.ai_eval.scores) ? s.ai_eval.scores.find((y) => y.id === rid) : null;
+  return x && x.score !== null && x.score !== undefined ? Number(x.score) : null;
+}
+
+function dupMap() {
+  const m = {};
+  S.subs.forEach((s) => { const k = String(s.data.student_id || '').trim(); if (k) m[k] = (m[k] || 0) + 1; });
+  return m;
+}
+
+// ---- 순위 계산: 총점 내림차순 → 동점자 처리 우선순위 항목 점수 내림차순 ----
+function manualRubric() { return rubricOf().filter((r) => r.manual); }
+
+function tiebreakIds() {
+  const ids = new Set(rubricOf().map((r) => r.id));
+  return (current().tiebreak || []).filter((id) => ids.has(id));
+}
+
+function scoreInfo(s) {
+  const rub = rubricOf();
+  const finals = {};
+  let total = 0, complete = rub.length > 0;
+  rub.forEach((r) => {
+    const v = finalScore(s, r.id);
+    finals[r.id] = v;
+    if (v === null || Number.isNaN(v)) complete = false; else total += v;
+  });
+  return { finals, total: Math.round(total * 100) / 100, complete };
+}
+
+function compareRank(a, b) {
+  if (b.total !== a.total) return b.total - a.total;
+  for (const id of tiebreakIds()) {
+    const d = (b.finals[id] ?? 0) - (a.finals[id] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+function ranking() {
+  const infos = S.subs.map((s) => ({ s, ...scoreInfo(s) }));
+  const ranked = infos.filter((x) => x.complete).sort(compareRank);
+  const out = new Map();
+  ranked.forEach((x, i) => {
+    const prev = ranked[i - 1], next = ranked[i + 1];
+    const sameAsPrev = prev && compareRank(prev, x) === 0;
+    out.set(x.s.id, {
+      rank: sameAsPrev ? out.get(prev.s.id).rank : i + 1,
+      tied: !!(sameAsPrev || (next && compareRank(x, next) === 0)),          // 동점자 기준으로도 구분 불가
+      tbApplied: !!((prev && prev.total === x.total) || (next && next.total === x.total)), // 동점자 처리 기준 적용
+      total: x.total, complete: true,
+    });
+  });
+  infos.filter((x) => !x.complete).forEach((x) => out.set(x.s.id, { rank: null, complete: false, total: x.total }));
+  return out;
+}
+
+function selectCount() { return Number(current().select_count) || 0; }
+
+function rankCell(r) {
+  if (!r.complete) return '<span class="small muted">점수 미완료</span>';
+  const n = selectCount();
+  return `<b>${r.rank}</b>${r.tied ? ' <span class="dup" title="동점자 처리 기준으로도 순위가 같음">동점</span>'
+    : r.tbApplied ? ' <span class="small muted" title="총점 동일 - 동점자 처리 기준 적용">동점처리</span>' : ''}${
+    n && r.rank <= n ? ' <span class="pill" style="font-size:11px">선발권</span>' : ''}`;
+}
+
+function totalCell(s, r) {
+  return r.complete
+    ? `<b>${r.total}</b>${hasOverride(s) ? ' <span class="small muted" title="관리자 점수 반영">✎</span>' : ''}`
+    : `<span class="muted">${r.total || '-'}</span>`;
+}
+
+function filtered(R) {
+  const q = S.filter.q.trim().toLowerCase();
+  let rows = S.subs.filter((s) => (!S.filter.status || s.status === S.filter.status) &&
+    (!q || [s.receipt_no, s.data.name, s.data.dept, s.data.student_id, s.data.phone, s.data.email]
+      .some((v) => String(v || '').toLowerCase().includes(q))));
+  const { key, dir } = S.sort;
+  const get = (s) => key === 'rank' ? R.get(s.id).rank : key === 'ai' ? aiTotal(s) : key === 'total' ? R.get(s.id).total
+    : key.startsWith('m:') ? finalScore(s, key.slice(2)) : key in s ? s[key] : s.data[key];
+  rows = rows.slice().sort((a, b) => {
+    const x = get(a), y = get(b);
+    if (x === y) return 0;
+    if (x === null || x === undefined || x === '') return 1;
+    if (y === null || y === undefined || y === '') return -1;
+    return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'ko')) * dir;
+  });
+  return rows;
+}
+
+function maxTotal() { return rubricOf().reduce((a, r) => a + (Number(r.max) || 0), 0); }
+
+function statsHtml(R) {
+  const cnt = (st) => S.subs.filter((s) => s.status === st).length;
+  const evaluated = S.subs.filter((s) => s.ai_eval).length;
+  const incomplete = S.subs.filter((s) => !R.get(s.id).complete).length;
+  return `
+      <div class="stat"><div class="v">${S.subs.length}</div><div class="k">총 접수</div></div>
+      <div class="stat"><div class="v">${evaluated}</div><div class="k">AI 평가 완료</div></div>
+      <div class="stat"><div class="v" style="${incomplete ? 'color:var(--warn)' : ''}">${incomplete}</div><div class="k">점수 미완료${manualRubric().length ? `(${esc(manualRubric().map((r) => r.name).join('·'))} 입력 필요)` : ''}</div></div>
+      <div class="stat"><div class="v">${cnt('selected')} <span class="small muted">/ ${selectCount() || '-'}명</span></div><div class="k">선발 / 선발 인원</div></div>`;
+}
+
+function renderSubs() {
+  const body = qs('#tab-body');
+  const dups = dupMap();
+  const R = ranking();
+  const rows = filtered(R);
+  const man = manualRubric();
+  const th = (key, label, cls = '') => `<th data-sort="${key}" class="${cls}">${label}${S.sort.key === key ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+  body.innerHTML = `
+    <div class="stats" id="stats">${statsHtml(R)}</div>
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="이름·학번·학과·접수번호 검색" value="${esc(S.filter.q)}" style="min-width:240px">
+      <select id="fst"><option value="">전체 상태</option>${Object.entries(STATUS_LABELS).map(([k, v]) =>
+        `<option value="${k}" ${S.filter.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <span style="flex:1"></span>
+      <label class="small"><input type="checkbox" id="csv-sens"> 민감정보 포함</label>
+      <button class="btn ghost sm" id="btn-csv">엑셀(CSV) 다운로드</button>
+      <button class="btn ghost sm" id="btn-select">순위대로 선발 처리</button>
+      <button class="btn sm" id="btn-batch" ${S.batchRunning ? 'disabled' : ''}>${S.batchRunning ? '<span class="spinner"></span> AI 평가 중…' : '미평가 건 AI 일괄 평가'}</button>
+    </div>
+    ${S.subs.length ? `<div class="tablewrap"><table class="list"><thead><tr>
+      ${th('rank', '순위')}${th('receipt_no', '접수번호')}${th('name', '성명')}${th('dept', '학과')}${th('student_id', '학번')}
+      ${man.map((r) => th('m:' + r.id, `${esc(r.name)}/${esc(r.max)}`, 'num')).join('')}
+      ${th('ai', 'AI점수', 'num')}${th('total', `최종점수/${maxTotal()}`, 'num')}${th('status', '상태')}
+    </tr></thead><tbody>${rows.map((s) => { const r = R.get(s.id); return `<tr data-id="${esc(s.id)}">
+      <td data-rank>${rankCell(r)}</td>
+      <td>${esc(s.receipt_no)}</td>
+      <td>${esc(s.data.name || '')}</td>
+      <td>${esc(s.data.dept || '')}</td>
+      <td>${esc(s.data.student_id || '')} ${dups[String(s.data.student_id || '').trim()] > 1 ? '<span class="dup">중복</span>' : ''}</td>
+      ${man.map((m) => { const v = s.admin_scores ? s.admin_scores[m.id] : ''; return `<td class="num"><input type="number" class="mini" min="0" max="${esc(m.max)}" step="0.01"
+        data-man="${esc(m.id)}" data-sid="${esc(s.id)}" value="${v === undefined || v === null ? '' : esc(v)}" aria-label="${esc(m.name)}"></td>`; }).join('')}
+      <td class="num">${aiTotal(s) ?? '<span class="muted">-</span>'}</td>
+      <td class="num" data-total>${totalCell(s, r)}</td>
+      <td><span class="st st-${esc(s.status)}">${esc(STATUS_LABELS[s.status] || s.status)}</span></td>
+    </tr>`; }).join('')}</tbody></table></div>
+    <p class="small muted">${rows.length}건 표시 · 순위: 총점 → 동점자 처리 기준(${esc(tiebreakIds().map((id) => (rubricOf().find((r) => r.id === id) || {}).name).join(' > ') || '미설정')}) 순.
+      ${man.length ? `${esc(man.map((r) => r.name).join('·'))}은 표에서 바로 입력할 수 있습니다(입력 후 Tab/Enter).` : ''} 행을 누르면 상세 내용과 평가를 볼 수 있습니다.</p>`
+    : '<div class="card center muted">아직 접수된 신청서가 없습니다.</div>'}`;
+
+  const q = qs('#q');
+  q.addEventListener('input', () => { S.filter.q = q.value; const pos = q.selectionStart; renderSubs(); const n = qs('#q'); n.focus(); n.setSelectionRange(pos, pos); });
+  qs('#fst').addEventListener('change', (e) => { S.filter.status = e.target.value; renderSubs(); });
+  qsa('th[data-sort]').forEach((t) => t.addEventListener('click', () => {
+    const k = t.dataset.sort;
+    S.sort = { key: k, dir: S.sort.key === k ? -S.sort.dir : (['created_at', 'ai', 'total'].includes(k) || k.startsWith('m:') ? -1 : 1) };
+    renderSubs();
+  }));
+  qsa('tbody tr').forEach((tr) => tr.addEventListener('click', (e) => { if (e.target.closest('input')) return; openDetail(tr.dataset.id); }));
+  qsa('input[data-man]').forEach((inp) => {
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+    inp.addEventListener('change', () => saveManual(inp));
+  });
+  qs('#btn-csv').addEventListener('click', () => downloadCsv(rows, qs('#csv-sens').checked, R));
+  qs('#btn-batch').addEventListener('click', batchEvaluate);
+  qs('#btn-select').addEventListener('click', selectByRank);
+}
+
+// 표에서 바로 입력한 수기 점수 저장 (행 순서는 유지하고 순위·총점만 갱신)
+async function saveManual(inp) {
+  const s = S.subs.find((x) => x.id === inp.dataset.sid);
+  const r = rubricOf().find((x) => x.id === inp.dataset.man);
+  const raw = inp.value.trim();
+  const v = raw === '' ? null : Number(raw);
+  if (v !== null && (Number.isNaN(v) || v < 0 || v > Number(r.max))) {
+    toast(`${r.name}: 0~${r.max}점 사이로 입력하세요.`, 'error'); inp.value = s.admin_scores?.[r.id] ?? ''; return;
+  }
+  const scores = { ...(s.admin_scores || {}) };
+  if (v === null) delete scores[r.id]; else scores[r.id] = v;
+  inp.disabled = true;
+  try {
+    replaceSub(await api.updateSubmission(s.id, { admin_scores: scores }));
+    refreshScores();
+  } catch (e) { toast(e.message, 'error'); }
+  inp.disabled = false;
+}
+
+function refreshScores() {
+  const R = ranking();
+  qs('#stats').innerHTML = statsHtml(R);
+  qsa('tbody tr[data-id]').forEach((tr) => {
+    const s = S.subs.find((x) => x.id === tr.dataset.id);
+    const r = R.get(s.id);
+    qs('[data-rank]', tr).innerHTML = rankCell(r);
+    qs('[data-total]', tr).innerHTML = totalCell(s, r);
+  });
+}
+
+async function selectByRank() {
+  const n = selectCount();
+  if (!n) { toast('"평가 기준·AI" 탭에서 선발 인원을 먼저 입력하세요.', 'error'); return; }
+  const R = ranking();
+  const incomplete = S.subs.filter((s) => !R.get(s.id).complete);
+  if (incomplete.length) {
+    toast(`점수 미완료 ${incomplete.length}건이 있습니다(${incomplete.slice(0, 3).map((s) => s.data.name).join(', ')}${incomplete.length > 3 ? ' 등' : ''}). 모든 항목 점수를 입력한 뒤 진행하세요.`, 'error');
+    return;
+  }
+  const ranked = S.subs.slice().sort((a, b) => R.get(a.id).rank - R.get(b.id).rank);
+  const winners = ranked.filter((s) => R.get(s.id).rank <= n);
+  if (winners.length > n) {
+    toast(`${n}위 경계에 동점자 처리 기준으로도 구분되지 않는 동점자가 있어 자동 선발할 수 없습니다. 상세 화면에서 직접 상태를 지정하세요.`, 'error');
+    return;
+  }
+  const rest = ranked.length - winners.length;
+  if (!(await ask(`순위 기준으로 상위 ${winners.length}명을 '선발'${rest ? `, 나머지 ${rest}명을 '미선발'` : ''}로 변경합니다.\n\n선발: ${winners.map((s) => `${R.get(s.id).rank}위 ${s.data.name || ''}(${R.get(s.id).total}점)`).join(', ')}\n\n진행할까요?`, { okText: '선발 처리' }))) return;
+  try {
+    for (const s of ranked) {
+      const status = winners.includes(s) ? 'selected' : 'rejected';
+      if (s.status !== status) replaceSub(await api.updateSubmission(s.id, { status }));
+    }
+    renderSubs(); toast('선발 처리를 완료했습니다.', 'ok');
+  } catch (e) { toast(e.message, 'error'); renderSubs(); }
+}
+
+function hasOverride(s) { return s.admin_scores && Object.values(s.admin_scores).some((v) => v !== '' && v !== null && v !== undefined); }
+
+async function batchEvaluate() {
+  if (!rubricOf().length) { toast('먼저 "평가 기준·AI" 탭에서 평가 항목을 등록하세요.', 'error'); return; }
+  const targets = S.subs.filter((s) => !s.ai_eval);
+  if (!targets.length) { toast('미평가 신청서가 없습니다.'); return; }
+  if (!(await ask(`${targets.length}건을 AI로 평가합니다. 무료 API는 분당 호출 수 제한이 있어 건당 몇 초씩 걸릴 수 있습니다. 진행할까요?`))) return;
+  S.batchRunning = true; renderSubs();
+  let ok = 0;
+  for (const s of targets) {
+    try {
+      const row = await api.aiEvaluate(s.id);
+      replaceSub(row); ok++;
+      const b = qs('#btn-batch'); if (b) b.innerHTML = `<span class="spinner"></span> AI 평가 중… ${ok}/${targets.length}`;
+      if (MODE === 'supabase') await new Promise((r) => setTimeout(r, 4000));
+    } catch (e) {
+      toast(`평가 중단(${s.receipt_no}): ${e.message}`, 'error');
+      break;
+    }
+  }
+  S.batchRunning = false;
+  if (S.tab === 'subs') render();
+  if (ok) toast(`${ok}건 AI 평가 완료`, 'ok');
+}
+
+function replaceSub(row) {
+  const i = S.subs.findIndex((x) => x.id === row.id);
+  if (i >= 0) S.subs[i] = row;
+}
+
+function csvCell(v) {
+  const s = String(v ?? '');
+  return /[",\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g, '""')}"` : s;
+}
+
+function downloadCsv(rows, includeSensitive, R) {
+  const f = current();
+  const fields = (f.fields || []).filter((x) => !['section', 'signature'].includes(x.type));
+  const rub = rubricOf();
+  const head = ['순위', '접수번호', '접수일시', '상태', ...fields.map((x) => x.label),
+    ...rub.map((r) => `${r.name}(${r.max})`), 'AI 총점', '최종점수', 'AI 요약', '관리자 의견'];
+  const lines = [head.map(csvCell).join(',')];
+  for (const s of rows) {
+    lines.push([
+      R.get(s.id).complete ? R.get(s.id).rank + (R.get(s.id).tied ? '(동점)' : '') : '점수 미완료',
+      s.receipt_no, fmtDateTime(s.created_at), STATUS_LABELS[s.status] || s.status,
+      ...fields.map((x) => valueText(x, s.data[x.id], { maskSensitive: !includeSensitive })),
+      ...rub.map((r) => finalScore(s, r.id) ?? ''),
+      aiTotal(s) ?? '', R.get(s.id).complete ? R.get(s.id).total : '', s.ai_eval ? s.ai_eval.summary || '' : '', s.admin_comment || '',
+    ].map(csvCell).join(','));
+  }
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const d = new Date();
+  a.download = `${f.title.replace(/[\\/:*?"<>|]/g, '')}_접수현황_${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// ---------------------------------------------------------------------
+// 상세 / 평가
+// ---------------------------------------------------------------------
+function closeDrawer() {
+  qs('#drawer').classList.remove('show');
+  qs('#drawer-bg').classList.remove('show');
+  qs('#drawer').setAttribute('aria-hidden', 'true');
+}
+qs('#drawer-bg').addEventListener('click', closeDrawer);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+
+function openDetail(id) {
+  const s = S.subs.find((x) => x.id === id);
+  if (!s) return;
+  const dr = qs('#drawer');
+  const snap = s.fields_snapshot && s.fields_snapshot.length ? s.fields_snapshot : current().fields;
+  const rub = rubricOf();
+  const ai = s.ai_eval;
+  const aiFor = (rid) => ai && Array.isArray(ai.scores) ? ai.scores.find((x) => x.id === rid) : null;
+
+  const shortFields = snap.filter((f) => f.width === 'half' || ['email', 'tel', 'number', 'date', 'select', 'radio'].includes(f.type));
+  const longFields = snap.filter((f) => !shortFields.includes(f) && f.type !== 'section');
+
+  dr.innerHTML = `
+    <div class="head">
+      <b style="font-size:17px">${esc(s.data.name || '')}</b>
+      <span class="muted small">${esc(s.receipt_no)} · ${esc(fmtDateTime(s.created_at))}</span>
+      <span style="flex:1"></span>
+      <select id="d-status" style="width:auto">${Object.entries(STATUS_LABELS).map(([k, v]) =>
+        `<option value="${k}" ${s.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <button class="btn ghost sm" id="d-print">양식 출력</button>
+      <button class="btn danger sm" id="d-del">삭제</button>
+      <button class="iconbtn" id="d-close" aria-label="닫기">✕</button>
+    </div>
+    <div class="body">
+      <div class="card">
+        <h2>AI 평가 및 점수</h2>
+        ${rub.length ? `
+        <table class="eval-table">
+          <thead><tr><th style="width:22%">평가 항목</th><th style="width:9%">AI 점수</th><th>AI 평가 근거</th><th style="width:12%">관리자 점수</th><th style="width:9%">반영 점수</th></tr></thead>
+          <tbody>${rub.map((r) => {
+            const a = aiFor(r.id);
+            const ov = s.admin_scores ? s.admin_scores[r.id] : '';
+            return `<tr><td><b>${esc(r.name)}</b><div class="small muted">배점 ${esc(r.max)}점</div></td>
+              <td class="center">${r.manual ? '<span class="small muted">수기</span>' : a ? esc(a.score) : '-'}</td>
+              <td class="small">${r.manual ? '<span class="muted">관리자가 직접 입력하는 항목입니다.</span>' : a ? nl2br(a.comment || '') : '<span class="muted">미평가</span>'}</td>
+              <td><input type="number" min="0" max="${esc(r.max)}" step="0.01" data-rid="${esc(r.id)}" value="${ov === undefined || ov === null ? '' : esc(ov)}" placeholder="${a ? esc(a.score) : ''}"></td>
+              <td class="center" data-final="${esc(r.id)}">${finalScore(s, r.id) ?? '-'}</td></tr>`;
+          }).join('')}
+          <tr class="total"><td>합계</td><td class="center">${aiTotal(s) ?? '-'}</td><td></td><td></td><td class="center" id="d-total">${s.total_score ?? '-'} / ${maxTotal()}</td></tr>
+          </tbody></table>
+        <p class="small muted">관리자 점수를 입력하면 AI 점수 대신 반영됩니다. 비우면 AI 점수가 반영됩니다.</p>` : '<p class="muted">평가 기준이 없습니다. "평가 기준·AI" 탭에서 등록하세요.</p>'}
+        ${ai ? `<div class="agree-box" style="margin-top:10px">
+          <b>AI 종합 의견</b><div style="white-space:pre-wrap">${esc(ai.summary || '')}</div>
+          ${ai.strengths && ai.strengths.length ? `<div style="margin-top:6px"><b>강점</b><ul style="margin:4px 0">${ai.strengths.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+          ${ai.weaknesses && ai.weaknesses.length ? `<div><b>보완점</b><ul style="margin:4px 0">${ai.weaknesses.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+          <div class="small muted">모델: ${esc(ai.model || '')} · ${esc(fmtDateTime(ai.evaluated_at))}</div></div>` : ''}
+        <div style="margin-top:12px"><label class="lbl" for="d-comment" style="font-weight:600">관리자 의견</label>
+          <textarea id="d-comment" style="min-height:80px">${esc(s.admin_comment || '')}</textarea></div>
+        <div class="actions end" style="margin-top:10px">
+          <button class="btn ghost" id="d-ai" ${rub.length ? '' : 'disabled'}>${ai ? 'AI 재평가' : 'AI 평가 실행'}</button>
+          <button class="btn" id="d-save">평가·상태 저장</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>신청 내용</h2>
+        <div class="kv">${shortFields.map((f) => `<div class="qa"><div class="q">${esc(f.label)}</div><div class="a">${
+          f.sensitive ? `<span data-sens="${esc(f.id)}">${esc(mask(s.data[f.id]))}</span> ${s.data[f.id] ? '<button class="iconbtn" data-reveal="' + esc(f.id) + '">보기</button>' : ''}`
+            : esc(valueText(f, s.data[f.id])) || '<span class="muted">-</span>'}</div></div>`).join('')}</div>
+        ${longFields.map((f) => `<div class="qa"><div class="q">${esc(f.label)}</div><div class="a">${detailValue(f, s.data[f.id])}</div></div>`).join('')}
+      </div>
+    </div>`;
+  dr.classList.add('show'); qs('#drawer-bg').classList.add('show'); dr.setAttribute('aria-hidden', 'false');
+  dr.scrollTop = 0;
+
+  qs('#d-close').addEventListener('click', closeDrawer);
+  qsa('[data-reveal]', dr).forEach((b) => b.addEventListener('click', () => {
+    qs(`[data-sens="${CSS.escape(b.dataset.reveal)}"]`, dr).textContent = s.data[b.dataset.reveal]; b.remove();
+  }));
+  qsa('[data-file]', dr).forEach((a) => a.addEventListener('click', async (e) => {
+    e.preventDefault();
+    try { const url = await api.fileUrl(a.dataset.file); openUrl(url, a.dataset.name); } catch (err) { toast(err.message, 'error'); }
+  }));
+  qsa('img[data-sig]', dr).forEach(async (img) => { try { img.src = await api.fileUrl(img.dataset.sig); } catch (_) { /* ignore */ } });
+
+  const liveTotal = () => {
+    let sum = 0, n = 0;
+    rub.forEach((r) => {
+      const inp = qs(`input[data-rid="${CSS.escape(r.id)}"]`, dr);
+      const v = inp.value !== '' ? Number(inp.value) : (aiFor(r.id) ? Number(aiFor(r.id).score) : null);
+      qs(`[data-final="${CSS.escape(r.id)}"]`, dr).textContent = v ?? '-';
+      if (v !== null && !Number.isNaN(v)) { sum += v; n++; }
+    });
+    const t = qs('#d-total', dr); if (t) t.textContent = `${n ? sum : '-'} / ${maxTotal()}`;
+  };
+  qsa('input[data-rid]', dr).forEach((i) => i.addEventListener('input', liveTotal));
+
+  qs('#d-save').addEventListener('click', async () => {
+    const scores = {};
+    for (const r of rub) {
+      const inp = qs(`input[data-rid="${CSS.escape(r.id)}"]`, dr);
+      if (inp.value === '') continue;
+      const v = Number(inp.value);
+      if (Number.isNaN(v) || v < 0 || v > Number(r.max)) { toast(`${r.name}: 0~${r.max}점 사이로 입력하세요.`, 'error'); inp.focus(); return; }
+      scores[r.id] = v;
+    }
+    try {
+      const row = await api.updateSubmission(s.id, { admin_scores: scores, admin_comment: qs('#d-comment').value, status: qs('#d-status').value });
+      replaceSub(row); toast('저장했습니다.', 'ok'); renderSubs(); openDetail(s.id);
+    } catch (e) { toast(e.message, 'error'); }
+  });
+  qs('#d-ai').addEventListener('click', async () => {
+    const b = qs('#d-ai'); b.disabled = true; b.innerHTML = '<span class="spinner"></span> 평가 중…';
+    try { const row = await api.aiEvaluate(s.id); replaceSub(row); toast('AI 평가 완료', 'ok'); renderSubs(); openDetail(s.id); }
+    catch (e) { toast('AI 평가 실패: ' + e.message, 'error'); b.disabled = false; b.textContent = 'AI 평가 실행'; }
+  });
+  qs('#d-del').addEventListener('click', async () => {
+    if (!(await ask(`${s.data.name || ''}(${s.receipt_no}) 신청서와 첨부파일을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요?`, { okText: '삭제', danger: true }))) return;
+    try { await api.deleteSubmission(s); S.subs = S.subs.filter((x) => x.id !== s.id); closeDrawer(); render(); toast('삭제했습니다.'); }
+    catch (e) { toast(e.message, 'error'); }
+  });
+  qs('#d-print').addEventListener('click', () => printSubmission(s));
+}
+
+function openUrl(url, name) {
+  if (url.startsWith('data:')) {
+    const a = document.createElement('a'); a.href = url; a.download = name || 'file'; document.body.appendChild(a); a.click(); a.remove();
+  } else if (url.startsWith('https://')) window.open(url, '_blank', 'noopener');
+}
+
+function detailValue(f, v) {
+  if (f.type === 'file') {
+    if (!Array.isArray(v) || !v.length) return '<span class="muted">첨부 없음</span>';
+    return `<ul class="filelist">${v.map((x) => `<li>📎 <a href="#" data-file="${esc(x.path)}" data-name="${esc(x.name)}">${esc(x.name)}</a> <span class="muted">(${fmtSize(x.size)})</span></li>`).join('')}</ul>`;
+  }
+  if (f.type === 'signature') return v && v.path ? `<img class="sig-img" data-sig="${esc(v.path)}" alt="서명">` : '<span class="muted">-</span>';
+  if (f.type === 'agree') return v === true ? '☑ 동의함' : '☐ 동의 안 함';
+  const t = valueText(f, v);
+  return t ? nl2br(t) : '<span class="muted">-</span>';
+}
+
+// 원본 HWP와 유사한 표 형태로 출력
+async function printSubmission(s) {
+  const f = current();
+  const snap = s.fields_snapshot && s.fields_snapshot.length ? s.fields_snapshot : f.fields;
+  const w = window.open('', '_blank');
+  if (!w) { toast('팝업이 차단되었습니다. 팝업을 허용해 주세요.', 'error'); return; }
+  w.document.write('<p style="font-family:sans-serif">출력 준비 중…</p>');
+  let sigUrl = '';
+  const sigField = snap.find((x) => x.type === 'signature');
+  if (sigField && s.data[sigField.id] && s.data[sigField.id].path) {
+    try { sigUrl = await api.fileUrl(s.data[sigField.id].path); } catch (_) { sigUrl = ''; }
+  }
+  const halves = snap.filter((x) => x.width === 'half' && x.type !== 'section');
+  const longs = snap.filter((x) => x.width !== 'half' && !['section', 'agree', 'signature'].includes(x.type));
+  const agrees = snap.filter((x) => x.type === 'agree');
+  const pledge = agrees.length ? agrees[agrees.length - 1] : null;
+  const others = agrees.filter((x) => x !== pledge);
+  const cell = (x) => x.sensitive ? esc(s.data[x.id] || '') : esc(valueText(x, s.data[x.id]));
+  const pairRows = [];
+  for (let i = 0; i < halves.length; i += 2) {
+    const a = halves[i], b = halves[i + 1];
+    pairRows.push(`<tr><th>${esc(a.label)}</th><td>${cell(a)}</td>${b ? `<th>${esc(b.label)}</th><td>${cell(b)}</td>` : '<th></th><td></td>'}</tr>`);
+  }
+  const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${esc(s.receipt_no)} ${esc(s.data.name || '')}</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    body { font-family: "Malgun Gothic","Noto Sans KR",sans-serif; font-size: 10.5pt; color:#000; }
+    .title { border: 2px solid #000; text-align:center; font-size: 16pt; font-weight: 700; padding: 10px; margin-bottom: 8px; }
+    table { width:100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { border: 1px solid #000; padding: 6px 8px; vertical-align: top; word-break: break-all; }
+    th { background: #f1f1f1; width: 17%; font-weight: 700; text-align:center; vertical-align: middle; }
+    td.long { white-space: pre-wrap; min-height: 60px; height: auto; }
+    .sign { text-align:center; padding: 18px 8px; line-height: 2; }
+    .sign img { height: 48px; vertical-align: middle; }
+    .addr { font-size: 13pt; font-weight: 700; margin-top: 10px; }
+    .note { font-size: 9pt; margin-top: 4px; }
+    .meta { font-size: 8.5pt; color:#555; text-align:right; margin-bottom: 4px; }
+    @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } }
+    @media print { .noprint { display:none; } }
+  </style></head><body>
+  <div class="noprint"><button onclick="window.print()" style="padding:8px 20px;font-size:14px">인쇄 / PDF 저장</button></div>
+  <div class="meta">접수번호 ${esc(s.receipt_no)} · 접수일시 ${esc(fmtDateTime(s.created_at))}</div>
+  <div class="title">${esc(f.title)}</div>
+  <table>
+    <colgroup><col style="width:17%"><col style="width:33%"><col style="width:17%"><col style="width:33%"></colgroup>
+    ${pairRows.join('')}
+    ${longs.map((x) => `<tr><th>${esc(x.label)}</th><td class="long" colspan="3">${
+      x.type === 'file' ? esc(valueText(x, s.data[x.id]) || '첨부 없음') : esc(valueText(x, s.data[x.id]))}</td></tr>`).join('')}
+    ${others.map((x) => `<tr><th>${esc(x.label)}</th><td colspan="3">${s.data[x.id] === true ? '☑ 동의함' : '☐ 동의하지 않음'}</td></tr>`).join('')}
+    <tr><td colspan="4" class="sign">
+      ${pledge ? `<div style="text-align:left">${esc(pledge.text || pledge.label)} ${s.data[pledge.id] === true ? '(☑ 동의)' : ''}</div>` : ''}
+      <div>${esc(fmtDateKo(s.created_at))}</div>
+      <div>지원자 : <b>${esc(s.data.name || '')}</b> ${sigUrl ? `<img src="${esc(sigUrl)}" alt="서명">` : '(서명)'}</div>
+      ${f.addressee ? `<div class="addr">${esc(f.addressee)}</div>` : ''}
+    </td></tr>
+    ${f.footer_note ? `<tr><td colspan="4" class="note">${esc(f.footer_note)}</td></tr>` : ''}
+  </table></body></html>`;
+  w.document.open(); w.document.write(html); w.document.close();
+}
+
+// =====================================================================
+// 양식 편집
+// =====================================================================
+function markDirty() {
+  S.dirty = true;
+  qsa('.savebar .dirty').forEach((e) => { e.textContent = '● 저장하지 않은 변경사항'; });
+}
+
+function saveBar() {
+  return `<div class="actions savebar" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0;z-index:3">
+    <button class="btn" data-save>저장</button>
+    <button class="btn ghost" data-revert>변경 취소</button>
+    <span class="dirty small" style="color:var(--warn)">${S.dirty ? '● 저장하지 않은 변경사항' : ''}</span>
+  </div>`;
+}
+
+function bindSaveBar(root) {
+  qs('[data-save]', root).addEventListener('click', saveDraftForm);
+  qs('[data-revert]', root).addEventListener('click', async () => {
+    if (!S.dirty || (await ask('변경 내용을 버릴까요?'))) { S.draft = JSON.parse(JSON.stringify(current())); S.dirty = false; render(); }
+  });
+}
+
+function validateDraft(d) {
+  if (!d.title.trim()) return '제목을 입력하세요.';
+  if (!/^[a-z0-9-]{2,60}$/.test(d.slug)) return '주소(slug)는 영문 소문자·숫자·하이픈 2~60자입니다.';
+  const ids = new Set();
+  for (const f of d.fields) {
+    if (!/^[a-zA-Z0-9_]{1,40}$/.test(f.id)) return `항목 키 "${f.id}"는 영문·숫자·밑줄만 쓸 수 있습니다.`;
+    if (ids.has(f.id)) return `항목 키 "${f.id}"가 중복됩니다.`;
+    ids.add(f.id);
+    if (!String(f.label || '').trim()) return '제목이 비어 있는 항목이 있습니다.';
+    if (['select', 'radio', 'checkbox'].includes(f.type) && !(f.options || []).length) return `"${f.label}" 항목의 선택지를 입력하세요.`;
+  }
+  const rids = new Set();
+  for (const r of d.rubric) {
+    if (!r.name.trim()) return '이름이 비어 있는 평가 항목이 있습니다.';
+    if (!(Number(r.max) > 0)) return `평가 항목 "${r.name}"의 배점을 입력하세요.`;
+    if (rids.has(r.id)) return '평가 항목 키가 중복됩니다.';
+    rids.add(r.id);
+  }
+  if (d.open_at && d.close_at && new Date(d.open_at) > new Date(d.close_at)) return '접수 시작이 마감보다 늦습니다.';
+  d.tiebreak = orderedTiebreak(d);
+  d.select_count = Math.max(0, Math.floor(Number(d.select_count) || 0));
+  return '';
+}
+
+async function saveDraftForm() {
+  const err = validateDraft(S.draft);
+  if (err) { toast(err, 'error'); return; }
+  try {
+    const saved = await api.saveForm(S.draft);
+    const i = S.forms.findIndex((f) => f.id === saved.id); S.forms[i] = saved;
+    S.draft = JSON.parse(JSON.stringify(saved)); S.dirty = false;
+    S.subs = await api.listSubmissions(saved.id);
+    render(); toast('저장했습니다.', 'ok');
+  } catch (e) {
+    toast(/duplicate|unique/i.test(e.message) ? '이미 사용 중인 주소(slug)입니다.' : e.message, 'error');
+  }
+}
+
+function renderBuilder() {
+  const d = S.draft;
+  const body = qs('#tab-body');
+  body.innerHTML = `
+    <div class="card">
+      <h2>기본 설정</h2>
+      <div class="grid2">
+        <div class="full"><label for="b-title">제목</label><input id="b-title" type="text" value="${esc(d.title)}"></div>
+        <div><label for="b-cat">구분 (메인 화면 탭)</label><select id="b-cat">${Object.entries(CATEGORY_LABELS).map(([k, v]) =>
+          `<option value="${k}" ${(d.category || 'program') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+        <div><label for="b-count">모집(선발) 인원</label><input id="b-count" type="number" min="0" value="${esc(d.select_count || 0)}">
+          <div class="small muted">공고·메인 화면에 표시되고, 순위대로 선발 처리에 사용됩니다.</div></div>
+        <div><label for="b-slug">주소(slug)</label><input id="b-slug" type="text" value="${esc(d.slug)}">
+          <div class="small muted">신청 링크: apply.html?f=<b>${esc(d.slug)}</b></div></div>
+        <div><label for="b-status">상태</label><select id="b-status">
+          <option value="draft" ${d.status === 'draft' ? 'selected' : ''}>비공개(작성중)</option>
+          <option value="open" ${d.status === 'open' ? 'selected' : ''}>접수중</option>
+          <option value="closed" ${d.status === 'closed' ? 'selected' : ''}>마감</option></select></div>
+        <div><label for="b-open">접수 시작(선택)</label><input id="b-open" type="datetime-local" value="${esc(toLocalInput(d.open_at))}"></div>
+        <div><label for="b-close">접수 마감(선택)</label><input id="b-close" type="datetime-local" value="${esc(toLocalInput(d.close_at))}"></div>
+        <div class="full"><label for="b-desc">안내문</label><textarea id="b-desc" style="min-height:90px">${esc(d.description)}</textarea></div>
+        <div><label for="b-addr">수신(하단 문구)</label><input id="b-addr" type="text" value="${esc(d.addressee)}"></div>
+        <div><label for="b-foot">참고사항</label><input id="b-foot" type="text" value="${esc(d.footer_note)}"></div>
+        <div class="full"><label><input type="checkbox" id="b-show" ${d.show_result ? 'checked' : ''}> 지원자 "접수 확인" 화면에 선발 결과(상태) 공개</label></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>신청 항목 <span class="small muted">(${d.fields.length}개)</span></h2>
+      ${S.subs.length ? '<p class="small" style="color:var(--warn)">이미 접수된 신청서는 제출 당시 양식으로 보관되므로, 항목을 바꿔도 기존 신청 내용은 유지됩니다.</p>' : ''}
+      <p class="small muted">키 <b>name</b>(성명)은 접수 확인, <b>student_id</b>(학번)는 중복 표시에 사용되니 유지하세요. "AI 평가 포함"이 체크된 항목만 AI에 전송됩니다.</p>
+      <div class="flist" id="flist"></div>
+      <div class="actions" style="margin-top:12px">
+        <select id="b-newtype" style="width:auto">${Object.entries(FIELD_TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+        <button class="btn ghost" id="b-add">+ 항목 추가</button>
+      </div>
+    </div>
+    <div class="card" id="notice-card"></div>
+    <div class="card"><h2>모집 삭제</h2>
+      <p class="small muted">이 모집과 접수된 신청서·첨부파일이 모두 삭제됩니다.</p>
+      <button class="btn danger" id="b-delform">이 모집 삭제</button></div>
+    ${saveBar()}`;
+
+  const bind = (sel, key, conv = (v) => v) => {
+    qs(sel).addEventListener('input', (e) => { d[key] = conv(e.target.type === 'checkbox' ? e.target.checked : e.target.value); markDirty(); });
+    qs(sel).addEventListener('change', (e) => { d[key] = conv(e.target.type === 'checkbox' ? e.target.checked : e.target.value); markDirty(); });
+  };
+  bind('#b-title', 'title'); bind('#b-slug', 'slug', (v) => v.trim().toLowerCase()); bind('#b-status', 'status');
+  bind('#b-open', 'open_at', fromLocalInput); bind('#b-close', 'close_at', fromLocalInput);
+  bind('#b-desc', 'description'); bind('#b-addr', 'addressee'); bind('#b-foot', 'footer_note'); bind('#b-show', 'show_result');
+  bind('#b-cat', 'category'); bind('#b-count', 'select_count', (v) => Math.max(0, Math.floor(Number(v) || 0)));
+  drawNoticeCard();
+
+  drawFieldList();
+  qs('#b-add').addEventListener('click', () => {
+    const type = qs('#b-newtype').value;
+    const f = { id: 'f_' + Math.random().toString(36).slice(2, 7), type, label: FIELD_TYPES[type], required: false, ai: type === 'textarea' };
+    if (['select', 'radio', 'checkbox'].includes(type)) f.options = ['선택지 1', '선택지 2'];
+    if (type === 'agree') f.text = '동의 내용을 입력하세요.';
+    d.fields.push(f); markDirty(); drawFieldList(d.fields.length - 1);
+  });
+  qs('#b-delform').addEventListener('click', async () => {
+    if (S.forms.length <= 1) { toast('마지막 모집은 삭제할 수 없습니다. 새 모집을 먼저 만드세요.', 'error'); return; }
+    const t = await ask(`이 모집과 접수된 신청서·첨부파일이 모두 삭제됩니다.\n삭제하려면 제목을 그대로 입력하세요:\n${current().title}`, { input: '', okText: '삭제', danger: true });
+    if (t !== current().title) { if (t !== null) toast('제목이 일치하지 않습니다.', 'error'); return; }
+    try { await api.deleteForm(S.formId); S.dirty = false; S.formId = null; S.tab = 'subs'; await loadForms(); toast('삭제했습니다.'); }
+    catch (e) { toast(e.message, 'error'); }
+  });
+  bindSaveBar(body);
+}
+
+function drawFieldList(openIdx = -1) {
+  const d = S.draft;
+  const list = qs('#flist');
+  const openSet = new Set(qsa('.fitem.open', list).map((e) => Number(e.dataset.i)));
+  if (openIdx >= 0) openSet.add(openIdx);
+  list.innerHTML = d.fields.map((f, i) => fieldEditor(f, i, openSet.has(i))).join('');
+  qsa('.fitem', list).forEach((el) => {
+    const i = Number(el.dataset.i);
+    const f = d.fields[i];
+    qs('.fh', el).addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      el.classList.toggle('open');
+    });
+    qsa('[data-act]', el).forEach((b) => b.addEventListener('click', async () => {
+      const act = b.dataset.act;
+      if (act === 'up' && i > 0) [d.fields[i - 1], d.fields[i]] = [d.fields[i], d.fields[i - 1]];
+      if (act === 'down' && i < d.fields.length - 1) [d.fields[i + 1], d.fields[i]] = [d.fields[i], d.fields[i + 1]];
+      if (act === 'del') { if (!(await ask(`"${f.label}" 항목을 삭제할까요?`, { okText: '삭제', danger: true }))) return; d.fields.splice(i, 1); }
+      if (act === 'copy') d.fields.splice(i + 1, 0, { ...JSON.parse(JSON.stringify(f)), id: f.id + '_2', label: f.label + ' (복사)' });
+      markDirty(); drawFieldList();
+    }));
+    qsa('[data-k]', el).forEach((inp) => {
+      const handler = () => {
+        const k = inp.dataset.k;
+        let v = inp.type === 'checkbox' ? inp.checked : inp.value;
+        if (k === 'options') v = inp.value.split('\n').map((x) => x.trim()).filter(Boolean);
+        if (k === 'maxLength') v = inp.value ? Number(inp.value) : undefined;
+        if (k === 'width') v = inp.checked ? 'half' : undefined;
+        if (k === 'requiredWith') v = inp.value || undefined;
+        if (v === undefined || v === '') delete f[k]; else f[k] = v;
+        if (k === 'label') qs('.fh .t', el).textContent = f.label;
+        if (k === 'type') { drawFieldList(i); }
+        markDirty();
+      };
+      inp.addEventListener(inp.tagName === 'SELECT' || inp.type === 'checkbox' ? 'change' : 'input', handler);
+    });
+  });
+}
+
+function fieldEditor(f, i, open) {
+  const t = f.type;
+  const isInput = TEXTLIKE.includes(t);
+  const others = S.draft.fields.filter((x) => x.id !== f.id && TEXTLIKE.includes(x.type));
+  return `<div class="fitem ${open ? 'open' : ''} ${t === 'section' ? 'section' : ''}" data-i="${i}">
+    <div class="fh">
+      <span class="type">${esc(FIELD_TYPES[t] || t)}</span>
+      <span class="t">${esc(f.label)}</span>
+      ${f.required ? '<span class="req">필수</span>' : ''}${f.ai ? '<span class="pill" style="font-size:11px">AI</span>' : ''}
+      <button class="iconbtn" data-act="up" title="위로">▲</button>
+      <button class="iconbtn" data-act="down" title="아래로">▼</button>
+      <button class="iconbtn" data-act="copy" title="복제">⧉</button>
+      <button class="iconbtn" data-act="del" title="삭제">✕</button>
+    </div>
+    <div class="fb">
+      <div><label>제목</label><input type="text" data-k="label" value="${esc(f.label)}"></div>
+      <div><label>항목 키(영문)</label><input type="text" data-k="id" value="${esc(f.id)}"></div>
+      <div><label>유형</label><select data-k="type">${Object.entries(FIELD_TYPES).map(([k, v]) => `<option value="${k}" ${k === t ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      ${t !== 'section' ? `<div><label>도움말(예시 문구)</label><input type="text" data-k="help" value="${esc(f.help || '')}"></div>` : '<div></div>'}
+      ${t === 'section' || t === 'agree' ? `<div class="full"><label>${t === 'agree' ? '동의 내용' : '안내 문구'}</label><textarea data-k="text" style="min-height:90px">${esc(f.text || '')}</textarea></div>` : ''}
+      ${['text', 'textarea', 'email', 'tel', 'number'].includes(t) ? `<div><label>입력칸 안내(placeholder)</label><input type="text" data-k="placeholder" value="${esc(f.placeholder || '')}"></div>` : ''}
+      ${['text', 'textarea'].includes(t) ? `<div><label>최대 글자 수</label><input type="number" min="1" data-k="maxLength" value="${esc(f.maxLength || '')}"></div>` : ''}
+      ${['select', 'radio', 'checkbox'].includes(t) ? `<div class="full"><label>선택지 (한 줄에 하나)</label><textarea data-k="options" style="min-height:80px">${esc((f.options || []).join('\n'))}</textarea></div>` : ''}
+      ${t === 'file' ? `<div><label>허용 확장자(선택, 예: .pdf,.jpg)</label><input type="text" data-k="accept" value="${esc(f.accept || '')}"></div>` : ''}
+      ${t !== 'section' ? `<div class="full checks">
+        <label><input type="checkbox" data-k="required" ${f.required ? 'checked' : ''}> 필수</label>
+        ${isInput ? `<label><input type="checkbox" data-k="width" ${f.width === 'half' ? 'checked' : ''}> 반 칸 너비</label>` : ''}
+        ${isInput || t === 'file' ? `<label><input type="checkbox" data-k="ai" ${f.ai ? 'checked' : ''} ${t === 'file' ? 'disabled' : ''}> AI 평가 포함</label>` : ''}
+        ${['text', 'tel', 'number'].includes(t) ? `<label><input type="checkbox" data-k="sensitive" ${f.sensitive ? 'checked' : ''}> 민감정보(가림 표시)</label>` : ''}
+        ${t === 'file' ? `<label><input type="checkbox" data-k="multiple" ${f.multiple ? 'checked' : ''}> 여러 파일</label>` : ''}
+      </div>
+      <div class="full"><label>다른 항목이 입력되면 필수 (선택)</label><select data-k="requiredWith"><option value="">사용 안 함</option>${others.map((o) =>
+        `<option value="${esc(o.id)}" ${f.requiredWith === o.id ? 'selected' : ''}>${esc(o.label)} (${esc(o.id)})</option>`).join('')}</select></div>` : ''}
+    </div></div>`;
+}
+
+// =====================================================================
+// 평가 기준·AI
+// =====================================================================
+// 동점자 처리 순서: 저장된 순서 + 새로 추가된 항목은 뒤에
+function orderedTiebreak(d) {
+  const ids = d.rubric.map((r) => r.id);
+  const kept = (d.tiebreak || []).filter((id) => ids.includes(id));
+  return kept.concat(ids.filter((id) => !kept.includes(id)));
+}
+
+function renderRubric() {
+  const d = S.draft;
+  const body = qs('#tab-body');
+  const aiFields = d.fields.filter((f) => f.ai);
+  const tot = d.rubric.reduce((a, r) => a + (Number(r.max) || 0), 0);
+  const tb = orderedTiebreak(d);
+  const nameOf = (id) => (d.rubric.find((r) => r.id === id) || {}).name || '(이름 없음)';
+  body.innerHTML = `
+    <div class="card">
+      <h2>평가 기준 <span class="small muted">(총 <span id="r-tot">${tot}</span>점)</span></h2>
+      <p class="small muted">AI가 항목별로 0~배점 사이 점수와 근거를 작성합니다. "수기 입력"으로 지정한 항목(예: 직전학기 성적)은 AI가 평가하지 않으며, 관리자가 접수 현황 표 또는 상세 화면에서 직접 입력합니다. 모든 항목은 관리자가 점수를 수정할 수 있습니다.</p>
+      <div class="rub small muted" style="font-weight:700"><div>평가 항목</div><div>세부 평가 기준(AI 판단 기준)</div><div>배점</div><div>입력 방식</div><div></div></div>
+      <div id="rlist">${d.rubric.map((r, i) => `<div class="rub" data-i="${i}">
+        <input type="text" data-k="name" value="${esc(r.name)}" placeholder="항목명">
+        <textarea data-k="description" style="min-height:44px" placeholder="무엇을 기준으로 평가할지">${esc(r.description || '')}</textarea>
+        <input type="number" min="1" data-k="max" value="${esc(r.max)}">
+        <label class="small" style="padding-top:8px"><input type="checkbox" data-k="manual" ${r.manual ? 'checked' : ''}> 수기 입력</label>
+        <button class="iconbtn" data-del="${i}" title="삭제">✕</button></div>`).join('')}</div>
+      <button class="btn ghost sm" id="r-add">+ 평가 항목 추가</button>
+    </div>
+    <div class="card">
+      <h2>선발 원칙</h2>
+      <div class="grid2">
+        <div><label for="r-count">선발 인원</label><input id="r-count" type="number" min="0" value="${esc(d.select_count || 0)}" style="max-width:140px">
+          <div class="small muted">총점 고득점자순으로 선발합니다. 접수 현황의 "순위대로 선발 처리" 버튼에 사용됩니다.</div></div>
+        <div><label>동점자 처리 우선순위</label>
+          <ol id="r-tb" style="margin:4px 0 0;padding-left:22px">${tb.map((id, i) => `<li style="margin-bottom:6px">
+            <span style="display:inline-block;min-width:140px">${esc(nameOf(id))}</span>
+            <button class="iconbtn" data-tb-up="${i}" title="위로">▲</button>
+            <button class="iconbtn" data-tb-down="${i}" title="아래로">▼</button></li>`).join('')}</ol>
+          <div class="small muted">총점이 같으면 위 순서대로 해당 항목 점수가 높은 지원자를 앞 순위로 합니다.</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>AI 추가 지침</h2>
+      <textarea id="r-inst" style="min-height:130px" placeholder="예) 공학계열 전문대 재학생 수준을 고려해 평가하세요.">${esc(d.ai_instructions || '')}</textarea>
+      <p class="small muted" style="margin-top:10px"><b>AI가 평가하는 항목:</b> ${esc(d.rubric.filter((r) => !r.manual).map((r) => r.name).join(', ') || '없음')}<br>
+      <b>AI에 전송되는 신청 내용:</b> ${aiFields.length ? aiFields.map((f) => esc(f.label)).join(', ') : '<span style="color:var(--danger)">없음 — 양식 편집에서 "AI 평가 포함"을 체크하세요</span>'}<br>
+      성명·학번·연락처 등은 체크하지 않으면 전송되지 않습니다. 첨부파일·서명은 전송되지 않습니다.</p>
+    </div>
+    ${saveBar()}`;
+  qsa('.rub[data-i]', body).forEach((row) => {
+    const r = d.rubric[Number(row.dataset.i)];
+    qsa('[data-k]', row).forEach((inp) => inp.addEventListener(inp.type === 'checkbox' ? 'change' : 'input', () => {
+      const k = inp.dataset.k;
+      if (k === 'manual') { if (inp.checked) r.manual = true; else delete r.manual; markDirty(); renderRubric(); return; }
+      r[k] = k === 'max' ? Number(inp.value) : inp.value;
+      if (k === 'max') qs('#r-tot').textContent = d.rubric.reduce((a, x) => a + (Number(x.max) || 0), 0);
+      markDirty();
+    }));
+    qs('[data-k=name]', row).addEventListener('change', () => renderRubric());
+  });
+  qsa('[data-del]', body).forEach((b) => b.addEventListener('click', () => {
+    d.rubric.splice(Number(b.dataset.del), 1); d.tiebreak = orderedTiebreak(d); markDirty(); renderRubric();
+  }));
+  const moveTb = (i, delta) => {
+    const arr = orderedTiebreak(d); const j = i + delta;
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]]; d.tiebreak = arr; markDirty(); renderRubric();
+  };
+  qsa('[data-tb-up]', body).forEach((b) => b.addEventListener('click', () => moveTb(Number(b.dataset.tbUp), -1)));
+  qsa('[data-tb-down]', body).forEach((b) => b.addEventListener('click', () => moveTb(Number(b.dataset.tbDown), 1)));
+  qs('#r-count').addEventListener('input', (e) => { d.select_count = Math.max(0, Math.floor(Number(e.target.value) || 0)); markDirty(); });
+  qs('#r-add').addEventListener('click', () => {
+    d.rubric.push({ id: 'r_' + Math.random().toString(36).slice(2, 7), name: '', description: '', max: 10 }); markDirty(); renderRubric();
+  });
+  qs('#r-inst').addEventListener('input', (e) => { d.ai_instructions = e.target.value; markDirty(); });
+  bindSaveBar(body);
+}
+
+// =====================================================================
+// 모집 공고 (계획안 → 공고)
+// =====================================================================
+async function buildNoticeFromFile(file, progress = () => {}) {
+  progress('계획안을 읽는 중…');
+  const parsed = await parseDocument(file);
+  if (parsed.text.replace(/\s/g, '').length < 20) throw new Error('문서에서 글자를 거의 찾지 못했습니다(스캔 이미지 문서일 수 있습니다).');
+  const rule = extractNotice(parsed.blocks, file.name);
+  let ai = null, aiError = '';
+  if (MODE === 'supabase') {
+    progress('AI가 공고 내용을 정리하는 중…');
+    try { ai = await api.aiNotice(parsed.text); } catch (e) { aiError = e.message; }
+  }
+  return { notice: mergeNotice(rule, ai), aiUsed: !!ai, aiError };
+}
+
+function noticeEditorHtml(n) {
+  return `<div class="grid2 notice-editor">
+    <div class="full"><label>소개(요약)</label><textarea data-n="summary" style="min-height:80px">${esc(n.summary || '')}</textarea></div>
+    <div class="full"><label>공고 항목</label>
+      <div class="ov-list">${(n.overview || []).map((o, i) => `<div class="ov-row">
+        <input type="text" data-ov="label" data-i="${i}" value="${esc(o.label)}" placeholder="항목명">
+        <textarea data-ov="value" data-i="${i}" rows="2" placeholder="내용">${esc(o.value)}</textarea>
+        <span class="ov-btns"><button type="button" class="iconbtn" data-ov-up="${i}" title="위로">▲</button><button type="button" class="iconbtn" data-ov-del="${i}" title="삭제">✕</button></span>
+      </div>`).join('')}</div>
+      <button type="button" class="btn ghost sm" data-ov-add>+ 항목 추가</button>
+      <div class="small muted" style="margin-top:4px">모집 인원·접수 기간·신청 방법은 공고에 자동으로 표시됩니다.</div></div>
+    <div class="full"><label>기타 안내</label><textarea data-n="notes" style="min-height:70px">${esc(n.notes || '')}</textarea></div>
+    <div class="full"><label>세부 일정</label>${n.schedule
+      ? `${scheduleHtml(n.schedule)}<button type="button" class="btn ghost sm" data-sched-del style="margin-top:6px">세부 일정 표 빼기</button>`
+      : '<span class="small muted">없음 (HWP·HWPX·DOCX 계획안의 일정표를 자동으로 가져옵니다)</span>'}</div>
+    ${n.plan_file ? `<div class="full small">계획안 원문 첨부: <b>${esc(n.plan_file.name)}</b> <button type="button" class="iconbtn" data-plan-del>첨부 빼기</button></div>` : ''}
+  </div>`;
+}
+
+function bindNoticeEditor(root, n, changed, redraw) {
+  qsa('[data-n]', root).forEach((el) => el.addEventListener('input', () => { n[el.dataset.n] = el.value; changed(); }));
+  qsa('[data-ov]', root).forEach((el) => el.addEventListener('input', () => { n.overview[Number(el.dataset.i)][el.dataset.ov] = el.value; changed(); }));
+  qsa('[data-ov-del]', root).forEach((b) => b.addEventListener('click', () => { n.overview.splice(Number(b.dataset.ovDel), 1); changed(); redraw(); }));
+  qsa('[data-ov-up]', root).forEach((b) => b.addEventListener('click', () => {
+    const i = Number(b.dataset.ovUp); if (i < 1) return;
+    [n.overview[i - 1], n.overview[i]] = [n.overview[i], n.overview[i - 1]]; changed(); redraw();
+  }));
+  qs('[data-ov-add]', root).addEventListener('click', () => { (n.overview = n.overview || []).push({ label: '', value: '' }); changed(); redraw(); });
+  qs('[data-sched-del]', root)?.addEventListener('click', () => { n.schedule = null; changed(); redraw(); });
+  qs('[data-plan-del]', root)?.addEventListener('click', () => { delete n.plan_file; changed(); redraw(); });
+}
+
+function drawNoticeCard() {
+  const box = qs('#notice-card');
+  const d = S.draft;
+  const pickFile = (cb) => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = '.hwp,.hwpx,.docx,.pdf,.txt';
+    inp.onchange = () => inp.files[0] && cb(inp.files[0]);
+    inp.click();
+  };
+  const fromPlan = (file) => async () => {
+    box.querySelector('.n-status').innerHTML = '<span class="spinner"></span> 계획안을 읽는 중…';
+    try {
+      const r = await buildNoticeFromFile(file, (m) => { box.querySelector('.n-status').innerHTML = `<span class="spinner"></span> ${esc(m)}`; });
+      const up = await api.uploadNoticeFile(file).catch(() => null);
+      d.notice = { ...r.notice, plan_file: up || undefined };
+      if (!d.description || d.description === defaultForm().description) d.description = r.notice.summary || d.description;
+      markDirty(); drawNoticeCard();
+      toast(r.aiError ? `AI 정리 실패(${r.aiError}) — 규칙 기반으로 채웠습니다.` : '공고 내용을 채웠습니다. 확인 후 저장하세요.', r.aiError ? 'error' : 'ok');
+    } catch (e) { box.querySelector('.n-status').textContent = ''; toast(e.message, 'error'); }
+  };
+  if (!d.notice) {
+    box.innerHTML = `<h2>모집 공고</h2>
+      <p class="small muted">공고가 없으면 신청 페이지에 안내문만 표시됩니다. 계획안(HWP·HWPX·DOCX·PDF)을 올리면 목적·개요·세부 일정을 자동으로 채웁니다.</p>
+      <div class="actions"><button class="btn ghost sm" id="n-plan">계획안 올려서 공고 채우기</button><button class="btn ghost sm" id="n-empty">빈 공고 추가</button><span class="n-status small muted"></span></div>`;
+    qs('#n-empty').addEventListener('click', () => { d.notice = { summary: '', overview: [], schedule: null, notes: '' }; markDirty(); drawNoticeCard(); });
+    qs('#n-plan').addEventListener('click', () => pickFile((f) => fromPlan(f)()));
+    return;
+  }
+  box.innerHTML = `<h2>모집 공고</h2>
+    <div class="actions" style="margin-bottom:10px"><button class="btn ghost sm" id="n-replan">계획안 다시 올리기</button>
+      <button class="btn ghost sm" id="n-prev">공고 미리보기</button><button class="btn danger sm" id="n-del">공고 삭제</button><span class="n-status small muted"></span></div>
+    <div id="n-edit">${noticeEditorHtml(d.notice)}</div>`;
+  bindNoticeEditor(qs('#n-edit'), d.notice, markDirty, drawNoticeCard);
+  qs('#n-del').addEventListener('click', async () => { if (await ask('모집 공고를 삭제할까요? (저장해야 반영됩니다)', { okText: '삭제', danger: true })) { d.notice = null; markDirty(); drawNoticeCard(); } });
+  qs('#n-replan').addEventListener('click', () => pickFile((f) => fromPlan(f)()));
+  qs('#n-prev').addEventListener('click', () => showNoticePreview(d, d.notice));
+}
+
+function showNoticePreview(form, notice) {
+  const bg = document.createElement('div');
+  bg.className = 'dlg-bg';
+  bg.innerHTML = `<div class="dlg" style="width:min(860px,100%);max-height:90vh;overflow:auto">
+    <div class="actions" style="justify-content:space-between"><b>공고 미리보기</b><button class="iconbtn" data-x>✕</button></div>
+    <h2 style="margin:10px 0">${esc(form.title)}</h2>${noticeHtml(form, notice, notice.plan_file ? photoUrl(notice.plan_file.path) : '')}</div>`;
+  document.body.appendChild(bg);
+  bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-x]')) bg.remove(); });
+}
+
+// ---------------------------------------------------------------------
+// 계획안으로 공고 만들기 (새 모집 생성)
+// ---------------------------------------------------------------------
+function renderPlan() {
+  const body = qs('#tab-body');
+  const P = S.plan;
+  if (!P || !P.notice) {
+    body.innerHTML = `<div class="card">
+      <h2>계획안으로 참여자 모집 공고 만들기</h2>
+      <p class="muted small">행사·프로그램 계획안을 올리면 제목, 목적, 기간·장소·대상 등 개요, 세부 일정표를 읽어 모집 공고와 신청서를 만들고, 메인 화면 "프로그램 참여신청" 탭에 게시합니다.<br>
+      모집 인원은 계획안과 별개로 다음 단계에서 직접 입력합니다. ${MODE === 'supabase' ? 'AI가 학생용 문구로 정리하며, 실패하면 규칙 기반으로 채웁니다.' : '(데모 모드: AI 없이 규칙 기반으로 추출)'}</p>
+      <label class="drop" id="drop">
+        <input type="file" id="plan-file" accept=".hwp,.hwpx,.docx,.pdf,.txt" hidden>
+        <b>계획안 파일 선택</b> 또는 여기로 끌어다 놓기<br><span class="small muted">HWP · HWPX · DOCX · PDF · TXT (PDF는 표 구조 없이 글자만 읽습니다)</span>
+      </label>
+      <p id="plan-status" class="small muted"></p></div>`;
+    const go = async (file) => {
+      const stEl = qs('#plan-status');
+      stEl.innerHTML = '<span class="spinner"></span> 계획안을 읽는 중…';
+      try {
+        const r = await buildNoticeFromFile(file, (m) => { stEl.innerHTML = `<span class="spinner"></span> ${esc(m)}`; });
+        const program = S.forms.filter((f) => (f.category || 'program') === 'program');
+        S.plan = {
+          file, notice: r.notice, aiUsed: r.aiUsed, aiError: r.aiError,
+          title: r.notice.title, capacity: '', open_at: new Date().toISOString(), close_at: r.notice.deadline,
+          template: program[0] ? program[0].id : 'default', attach: true,
+        };
+        renderPlan();
+        if (r.aiError) toast(`AI 정리 실패(${r.aiError}) — 규칙 기반으로 채웠습니다.`, 'error');
+      } catch (e) { stEl.textContent = ''; toast(e.message, 'error'); }
+    };
+    qs('#plan-file').addEventListener('change', (e) => e.target.files[0] && go(e.target.files[0]));
+    const drop = qs('#drop');
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) go(e.dataTransfer.files[0]); });
+    return;
+  }
+  const n = P.notice;
+  const program = S.forms.filter((f) => (f.category || 'program') === 'program');
+  const past = P.close_at && new Date(P.close_at) < new Date();
+  body.innerHTML = `
+    <div class="card">
+      <div class="actions" style="justify-content:space-between"><h2 style="margin:0">공고 내용 확인</h2>
+        <span class="small muted">📄 ${esc(P.file.name)} · ${P.aiUsed ? 'AI 정리' : '규칙 기반 추출'} <button class="btn ghost sm" id="p-reset">다른 파일</button></span></div>
+      <div class="grid2" style="margin-top:12px">
+        <div class="full"><label for="p-title">공고 제목</label><input id="p-title" type="text" value="${esc(P.title)}"></div>
+        <div><label for="p-cap">모집 인원 <span class="req">*</span></label><input id="p-cap" type="number" min="1" value="${esc(P.capacity)}" placeholder="직접 입력">
+          <div class="small muted">계획안·일정표와 별개로 직접 정합니다.</div></div>
+        <div><label for="p-tpl">신청서 양식·평가 기준</label><select id="p-tpl">
+          ${program.map((f) => `<option value="${esc(f.id)}" ${P.template === f.id ? 'selected' : ''}>${esc(f.title)} 양식 복사</option>`).join('')}
+          <option value="default" ${P.template === 'default' ? 'selected' : ''}>기본 지원신청서 양식</option></select></div>
+        <div><label for="p-open">접수 시작</label><input id="p-open" type="datetime-local" value="${esc(toLocalInput(P.open_at))}"></div>
+        <div><label for="p-close">접수 마감 <span class="req">*</span></label><input id="p-close" type="datetime-local" value="${esc(toLocalInput(P.close_at))}">
+          <div class="small" style="color:${past ? 'var(--danger)' : 'var(--muted)'}">${n.deadline_text ? `계획안의 모집기간: ${esc(n.deadline_text)} (주관기관 기준). ` : ''}${past ? '이미 지난 날짜입니다. 학내 접수 마감을 다시 정하세요.' : '학내 선발 일정을 고려해 조정하세요.'}</div></div>
+        <div class="full"><label><input type="checkbox" id="p-attach" ${P.attach ? 'checked' : ''}> 계획안 원문을 공고에 첨부(학생이 내려받기)</label></div>
+      </div>
+    </div>
+    <div class="card"><h2>공고 본문</h2><div id="p-edit">${noticeEditorHtml(n)}</div></div>
+    <div class="actions savebar" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0;z-index:3">
+      <button class="btn" id="p-publish">공고 게시 (접수 시작)</button>
+      <button class="btn ghost" id="p-draft">비공개로 저장</button>
+      <button class="btn ghost" id="p-preview">미리보기</button>
+    </div>`;
+  const bindv = (sel, key, conv = (v) => v) => qs(sel).addEventListener('input', (e) => { P[key] = conv(e.target.type === 'checkbox' ? e.target.checked : e.target.value); });
+  bindv('#p-title', 'title'); bindv('#p-cap', 'capacity'); bindv('#p-open', 'open_at', fromLocalInput); bindv('#p-close', 'close_at', fromLocalInput);
+  qs('#p-tpl').addEventListener('change', (e) => { P.template = e.target.value; });
+  qs('#p-attach').addEventListener('change', (e) => { P.attach = e.target.checked; });
+  qs('#p-close').addEventListener('change', () => renderPlan());
+  bindNoticeEditor(qs('#p-edit'), n, () => {}, () => renderPlan());
+  qs('#p-reset').addEventListener('click', () => { S.plan = null; renderPlan(); });
+  const formFromPlan = () => ({ title: P.title, select_count: Number(P.capacity) || 0, open_at: P.open_at, close_at: P.close_at });
+  qs('#p-preview').addEventListener('click', () => showNoticePreview(formFromPlan(), n));
+  qs('#p-publish').addEventListener('click', () => publishPlan('open'));
+  qs('#p-draft').addEventListener('click', () => publishPlan('draft'));
+}
+
+async function publishPlan(status) {
+  const P = S.plan;
+  if (!P.title.trim()) { toast('공고 제목을 입력하세요.', 'error'); return; }
+  const cap = Math.floor(Number(P.capacity));
+  if (!(cap > 0)) { toast('모집 인원을 입력하세요.', 'error'); qs('#p-cap').focus(); return; }
+  if (!P.close_at) { toast('접수 마감 일시를 입력하세요.', 'error'); return; }
+  if (status === 'open' && new Date(P.close_at) < new Date()) { toast('접수 마감이 이미 지났습니다. 날짜를 확인하세요.', 'error'); return; }
+  if (P.open_at && new Date(P.open_at) > new Date(P.close_at)) { toast('접수 시작이 마감보다 늦습니다.', 'error'); return; }
+  const tpl = P.template === 'default' ? defaultForm() : JSON.parse(JSON.stringify(S.forms.find((f) => f.id === P.template) || defaultForm()));
+  const btns = qsa('.savebar button'); btns.forEach((b) => { b.disabled = true; });
+  try {
+    let plan_file;
+    if (P.attach) plan_file = await api.uploadNoticeFile(P.file).catch(() => null) || undefined;
+    const { schedule, summary, overview, notes, activity_period, location } = P.notice;
+    const form = {
+      slug: 'notice-' + Date.now().toString(36),
+      category: 'program',
+      title: P.title.trim(),
+      description: summary || '',
+      status,
+      open_at: P.open_at, close_at: P.close_at,
+      fields: tpl.fields, rubric: tpl.rubric, tiebreak: tpl.tiebreak || [], ai_instructions: tpl.ai_instructions || '',
+      addressee: tpl.addressee || '', footer_note: tpl.footer_note || '', show_result: false,
+      select_count: cap,
+      notice: { summary, overview, schedule, notes, activity_period, location, plan_file },
+    };
+    const saved = await api.saveForm(form);
+    S.plan = null; S.tab = 'builder';
+    await loadForms(saved.id);
+    toast(status === 'open' ? '공고를 게시했습니다. 메인 화면 "프로그램 참여신청" 탭에 표시됩니다.' : '비공개로 저장했습니다.', 'ok');
+  } catch (e) {
+    toast(e.message, 'error');
+    btns.forEach((b) => { b.disabled = false; });
+  }
+}
+
+// =====================================================================
+// 메인 화면 관리
+// =====================================================================
+async function resizeImage(file, max = 1600) {
+  if (file.type === 'image/gif') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise((res) => c.toBlob((b) => res(b || file), 'image/jpeg', 0.85));
+  } catch (_) { return file; }
+}
+
+async function renderSite() {
+  const body = qs('#tab-body');
+  if (!S.site) {
+    body.innerHTML = '<div class="card center muted"><span class="spinner"></span></div>';
+    S.site = JSON.parse(JSON.stringify(await api.getSite()));
+    S.sitePending = new Map(); S.siteRemoved = [];
+  }
+  const st = S.site;
+  const src = (p) => S.sitePending.has(p.path) ? S.sitePending.get(p.path).url : photoUrl(p.path);
+  body.innerHTML = `
+    <div class="card">
+      <h2>메인 화면 문구</h2>
+      <div class="grid2">
+        <div class="full"><label for="s-title">대표 문구</label><input id="s-title" type="text" value="${esc(st.hero_title || '')}"></div>
+        <div class="full"><label for="s-text">소개 문구</label><textarea id="s-text" style="min-height:80px">${esc(st.hero_text || '')}</textarea></div>
+        <div class="full"><label for="s-contact">하단 연락처(선택)</label><textarea id="s-contact" style="min-height:60px" placeholder="예) 공학기술교육혁신센터 · 02-000-0000 · 본관 3층">${esc(st.contact || '')}</textarea></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>학생 활동 사진 <span class="small muted">(${st.photos.length}장 · 메인 화면 슬라이드와 갤러리에 표시)</span></h2>
+      <p class="small muted">사진은 긴 변 1600px로 줄여 저장합니다. 학생 얼굴이 나온 사진은 게시 동의를 받은 사진만 올리세요.</p>
+      <div class="ph-list">${st.photos.map((p, i) => `<div class="ph-item">
+        <img src="${esc(src(p))}" alt="">
+        <input type="text" data-cap="${i}" value="${esc(p.caption || '')}" placeholder="사진 설명">
+        <div class="row"><button class="iconbtn" data-left="${i}" title="앞으로">◀</button><button class="iconbtn" data-right="${i}" title="뒤로">▶</button>
+          <span style="flex:1"></span><button class="iconbtn" data-rm="${i}">삭제</button></div></div>`).join('')}</div>
+      <label class="btn ghost" style="margin-top:12px;cursor:pointer">+ 사진 추가<input type="file" id="s-add" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></label>
+    </div>
+    <div class="actions savebar" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0;z-index:3">
+      <button class="btn" id="s-save">저장</button><button class="btn ghost" id="s-revert">변경 취소</button>
+      <a class="btn ghost" href="index.html" target="_blank" rel="noopener">메인 화면 열기</a>
+      <span class="dirty small" style="color:var(--warn)">${S.dirty ? '● 저장하지 않은 변경사항' : ''}</span>
+    </div>`;
+  const b = (sel, key) => qs(sel).addEventListener('input', (e) => { st[key] = e.target.value; markDirty(); });
+  b('#s-title', 'hero_title'); b('#s-text', 'hero_text'); b('#s-contact', 'contact');
+  qsa('[data-cap]').forEach((el) => el.addEventListener('input', () => { st.photos[Number(el.dataset.cap)].caption = el.value; markDirty(); }));
+  const move = (i, j) => { if (j < 0 || j >= st.photos.length) return; [st.photos[i], st.photos[j]] = [st.photos[j], st.photos[i]]; markDirty(); renderSite(); };
+  qsa('[data-left]').forEach((x) => x.addEventListener('click', () => move(Number(x.dataset.left), Number(x.dataset.left) - 1)));
+  qsa('[data-right]').forEach((x) => x.addEventListener('click', () => move(Number(x.dataset.right), Number(x.dataset.right) + 1)));
+  qsa('[data-rm]').forEach((x) => x.addEventListener('click', () => {
+    const [p] = st.photos.splice(Number(x.dataset.rm), 1);
+    if (S.sitePending.has(p.path)) S.sitePending.delete(p.path); else S.siteRemoved.push(p.path);
+    markDirty(); renderSite();
+  }));
+  qs('#s-add').addEventListener('change', async (e) => {
+    for (const file of Array.from(e.target.files || [])) {
+      if (!/^image\//.test(file.type)) continue;
+      const blob = await resizeImage(file);
+      if (blob.size > 5 * 1024 * 1024) { toast(`${file.name}: 5MB를 넘어 제외했습니다.`, 'error'); continue; }
+      const tmp = 'pending:' + Math.random().toString(36).slice(2);
+      S.sitePending.set(tmp, { blob, url: URL.createObjectURL(blob) });
+      st.photos.push({ path: tmp, caption: file.name.replace(/\.[^.]+$/, '') });
+    }
+    markDirty(); renderSite();
+  });
+  qs('#s-revert').addEventListener('click', async () => {
+    if (S.dirty && !(await ask('변경 내용을 버릴까요?'))) return;
+    S.site = null; S.dirty = false; renderSite();
+  });
+  qs('#s-save').addEventListener('click', async () => {
+    const btn = qs('#s-save'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 저장 중…';
+    try {
+      for (const p of st.photos) {
+        if (S.sitePending.has(p.path)) {
+          const pend = S.sitePending.get(p.path);
+          const path = await api.uploadSitePhoto(pend.blob);
+          S.sitePending.delete(p.path); p.path = path;
+        }
+      }
+      await api.saveSite(st);
+      for (const path of S.siteRemoved) await api.removeSitePhoto(path).catch(() => {});
+      S.siteRemoved = []; S.dirty = false;
+      toast('메인 화면을 저장했습니다.', 'ok'); renderSite();
+    } catch (e) { toast(e.message, 'error'); btn.disabled = false; btn.textContent = '저장'; }
+  });
+}
