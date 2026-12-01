@@ -230,6 +230,25 @@ table.list input.mini { width: 74px; padding: 4px 6px; text-align: right; font-s
 .pcard .pill { align-self: flex-start; }
 .pcard-foot { margin-top: auto; padding-top: 10px; }
 .pcard.off { background: #fafbfc; }
+/* 프로그램 카드: 카드마다 색 띠로 구분, 일정·장소·신청기간 강조 */
+.pcard { position: relative; overflow: hidden; border-top: 5px solid var(--accent, var(--primary)); --accent-soft: var(--primary-soft); }
+.pcard.accent-0 { --accent: #1f4e8c; --accent-soft: #e8eff9; }
+.pcard.accent-1 { --accent: #0f766e; --accent-soft: #e3f4f1; }
+.pcard.accent-2 { --accent: #9a3412; --accent-soft: #fbece4; }
+.pcard.accent-3 { --accent: #6d28d9; --accent-soft: #f0eafb; }
+.pcard.accent-4 { --accent: #a16207; --accent-soft: #fbf3dc; }
+.pcard.off { --accent: #9aa5b5; --accent-soft: #eef1f5; }
+.pc-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pc-no { font-weight: 800; color: var(--accent); font-size: 13px; letter-spacing: .5px; }
+.pc-cap { margin-left: auto; font-size: 13px; color: var(--muted); }
+.pc-cap b { color: var(--text); }
+.pc-info { display: grid; gap: 0; margin: 8px 0 2px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.pc-row { display: grid; grid-template-columns: 92px 1fr; font-size: 14px; }
+.pc-row + .pc-row { border-top: 1px solid var(--line); }
+.pc-k { background: var(--accent-soft); color: var(--accent); font-weight: 700; padding: 8px 10px; white-space: nowrap; }
+.pc-v { padding: 8px 10px; font-weight: 600; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; }
+.pc-row.pc-period .pc-v { color: var(--accent); font-weight: 800; }
+
 .empty { grid-column: 1 / -1; text-align: center; padding: 34px 10px; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius); }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 12px; }
 .g-item { border: 0; padding: 0; background: none; text-align: left; cursor: pointer; font: inherit; color: var(--text); }

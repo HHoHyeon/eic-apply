@@ -227,7 +227,7 @@ const store = {
 };
 
 // 데모 데이터 버전: 양식 기본값을 바꾸면 올려서 이전 미리보기 데이터를 새 양식으로 교체
-const DEMO_VERSION = '2026-12-01-r6';
+const DEMO_VERSION = '2026-12-01-r7';
 
 function sampleSubs(f) {
   const now = Date.now();

@@ -1,7 +1,7 @@
 import { api, MODE, resetDemo, photoUrl } from './api.js';
 import { ORG_NAME } from './config.js';
 import { CATEGORY_LABELS } from './defaults.js';
-import { esc, qs, qsa, formPeriodState, periodText, modeBanner, ask, fmtDateTime } from './common.js';
+import { esc, qs, qsa, formPeriodState, periodText, activityText, locationText, modeBanner, ask } from './common.js';
 import { deadlineLabel } from './notice.js';
 
 qs('#org').textContent = ORG_NAME;
@@ -116,20 +116,26 @@ function renderTabs() {
     box.innerHTML = `<div class="empty">현재 진행 중인 ${esc(CATEGORY_LABELS[tab])}이 없습니다.<br><span class="small muted">모집 공고 후 이곳에서 신청할 수 있습니다.</span></div>`;
     return;
   }
-  box.innerHTML = list.map((f) => {
+  box.innerHTML = list.map((f, i) => {
     const st = formPeriodState(f);
     const n = f.notice || {};
     const desc = String(n.summary || f.description || '').split('\n')[0];
     const dd = st.open ? deadlineLabel(f) : '';
-    return `<article class="pcard ${st.open ? '' : 'off'}">
-      <div><span class="pill ${st.open ? '' : st.label === '접수 예정' ? 'wait' : 'closed'}">${esc(st.label)}</span>${dd ? `<span class="dday">${esc(dd)}</span>` : ''}</div>
-      <h3>${esc(f.title)}</h3>
-      <div class="meta">
-        ${Number(f.select_count) > 0 ? `<span>모집 <b>${Number(f.select_count)}명</b></span>` : ''}
-        ${n.activity_period ? `<span>활동 ${esc(n.activity_period)}</span>` : ''}
-        ${n.location ? `<span>장소 ${esc(n.location)}</span>` : ''}
+    const act = activityText(f), loc = locationText(f), per = periodText(f);
+    const row = (icon, k, v, cls = '') => `<div class="pc-row ${cls}"><span class="pc-k"><span aria-hidden="true">${icon}</span> ${k}</span><span class="pc-v">${v ? esc(v) : '<span class="muted">추후 안내</span>'}</span></div>`;
+    return `<article class="pcard accent-${i % 5} ${st.open ? '' : 'off'}">
+      <div class="pc-top">
+        <span class="pc-no">${String(i + 1).padStart(2, '0')}</span>
+        <span class="pill ${st.open ? '' : st.label === '접수 예정' ? 'wait' : 'closed'}">${esc(st.label)}</span>
+        ${dd ? `<span class="dday">${esc(dd)}</span>` : ''}
+        ${Number(f.select_count) > 0 ? `<span class="pc-cap">모집 <b>${Number(f.select_count)}명</b></span>` : ''}
       </div>
-      ${f.close_at ? `<div class="small muted">접수 마감 ${esc(fmtDateTime(f.close_at))}</div>` : periodText(f) ? `<div class="small muted">접수기간 ${esc(periodText(f))}</div>` : ''}
+      <h3>${esc(f.title)}</h3>
+      <div class="pc-info">
+        ${row('📅', '일정', act)}
+        ${row('📍', '장소', loc)}
+        ${row('📝', '신청기간', per, 'pc-period')}
+      </div>
       ${desc ? `<p class="small clamp2">${esc(desc)}</p>` : ''}
       <div class="pcard-foot">${st.open
         ? `<a class="btn" href="apply.html?f=${encodeURIComponent(f.slug)}" data-slug="${esc(f.slug)}">${f.notice ? '공고 보기·신청' : '신청하기'}</a>`

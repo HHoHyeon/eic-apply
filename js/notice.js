@@ -1,5 +1,5 @@
 // 계획안 → 모집 공고 변환(규칙 기반) 및 공고 화면 렌더링
-import { esc, nl2br, fmtDateTime } from './common.js';
+import { esc, nl2br, fmtDateTime, periodText } from './common.js';
 
 const LABELS = [
   { key: 'period', name: '활동 기간', re: /^(기간|일시|일정|행사기간|행사일시|운영기간|교육기간|활동기간|캠프기간|연수기간)$/ },
@@ -164,7 +164,7 @@ export function noticeHtml(form, notice, fileUrl) {
   if (!notice) return '';
   const rows = [];
   if (Number(form.select_count) > 0) rows.push(['모집 인원', `${Number(form.select_count)}명`]);
-  if (form.open_at || form.close_at) rows.push(['접수 기간', `${form.open_at ? fmtDateTime(form.open_at) : '공고일'} ~ ${form.close_at ? fmtDateTime(form.close_at) : ''}`]);
+  if (periodText(form)) rows.push(['신청 기간', periodText(form)]);
   (notice.overview || []).forEach((o) => o.label && rows.push([o.label, o.value]));
   rows.push(['신청 방법', '본 페이지 하단의 신청서를 작성해 온라인으로 제출']);
   return `<div class="notice">

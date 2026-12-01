@@ -68,10 +68,30 @@ export function formPeriodState(form) {
   return { open: true, label: '접수 중' };
 }
 
-export function periodText(form) {
-  if (!form.open_at && !form.close_at) return '';
-  return `${form.open_at ? fmtDateTime(form.open_at) : ''} ~ ${form.close_at ? fmtDateTime(form.close_at) : ''}`;
+// 2026. 12. 1.(화) 09:00  (시작과 같은 해면 마감 쪽 연도 생략)
+function fmtDateWk(iso, base) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const wk = '일월화수목금토'[d.getDay()];
+  const p = (n) => String(n).padStart(2, '0');
+  const time = d.getHours() || d.getMinutes() ? ` ${p(d.getHours())}:${p(d.getMinutes())}` : '';
+  const b = base ? new Date(base) : null;
+  const head = b && b.getFullYear() === d.getFullYear() ? `${d.getMonth() + 1}. ${d.getDate()}.` : `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+  return `${head}(${wk})${time}`;
 }
+
+// 신청기간 표시: 관리자가 직접 쓴 문구 우선, 없으면 접수 시작·마감 일시
+export function periodText(form) {
+  if (form.period_note && String(form.period_note).trim()) return String(form.period_note).trim();
+  if (!form.open_at && !form.close_at) return '';
+  if (!form.open_at) return `${fmtDateWk(form.close_at)}까지`;
+  if (!form.close_at) return `${fmtDateWk(form.open_at)}부터`;
+  return `${fmtDateWk(form.open_at)} ~ ${fmtDateWk(form.close_at, form.open_at)}`;
+}
+
+// 메인 카드·공고에 쓰는 일정·장소 (관리자 입력 우선, 없으면 공고 값)
+export function activityText(form) { return String(form.activity_period || (form.notice && form.notice.activity_period) || '').trim(); }
+export function locationText(form) { return String(form.location || (form.notice && form.notice.location) || '').trim(); }
 
 let toastTimer;
 export function toast(msg, type = 'info') {

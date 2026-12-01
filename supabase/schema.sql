@@ -526,3 +526,8 @@ revoke all on function public.update_my_submission(text, text, text, jsonb) from
 grant execute on function public.submit_application(uuid, jsonb, text)          to anon, authenticated;
 grant execute on function public.get_my_submission(text, text, text)            to anon, authenticated;
 grant execute on function public.update_my_submission(text, text, text, jsonb)  to anon, authenticated;
+
+-- 메인 화면 카드 표시 항목 (migrations/004 와 같음)
+alter table public.forms add column if not exists activity_period text not null default '';
+alter table public.forms add column if not exists location        text not null default '';
+alter table public.forms add column if not exists period_note     text not null default '';

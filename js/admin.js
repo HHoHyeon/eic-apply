@@ -987,7 +987,14 @@ function renderBuilder() {
           <option value="open" ${d.status === 'open' ? 'selected' : ''}>접수중</option>
           <option value="closed" ${d.status === 'closed' ? 'selected' : ''}>마감</option></select></div>
         <div><label for="b-open">접수 시작(선택)</label><input id="b-open" type="datetime-local" value="${esc(toLocalInput(d.open_at))}"></div>
-        <div><label for="b-close">접수 마감(선택)</label><input id="b-close" type="datetime-local" value="${esc(toLocalInput(d.close_at))}"></div>
+        <div><label for="b-close">접수 마감(선택)</label><input id="b-close" type="datetime-local" value="${esc(toLocalInput(d.close_at))}">
+          <div class="small muted">이 일시에 맞춰 자동으로 접수가 열리고 닫힙니다.</div></div>
+        <div class="full" style="border-top:1px solid var(--line);padding-top:12px"><b>메인 화면 카드 표시</b>
+          <div class="small muted">메인 화면의 프로그램 카드에 크게 표시됩니다. 비워 두면 공고(계획안) 내용이나 접수 일시로 자동 표시합니다.</div></div>
+        <div><label for="b-act">일정(활동 기간)</label><input id="b-act" type="text" value="${esc(d.activity_period || '')}" placeholder="${esc((d.notice && d.notice.activity_period) || '예) 2026. 11. 19.(목) ~ 11. 21.(토) / 2박 3일')}"></div>
+        <div><label for="b-loc">장소</label><input id="b-loc" type="text" value="${esc(d.location || '')}" placeholder="${esc((d.notice && d.notice.location) || '예) 라온호텔앤리조트 (제주 한림읍)')}"></div>
+        <div class="full"><label for="b-pnote">신청기간 (직접 입력)</label><input id="b-pnote" type="text" value="${esc(d.period_note || '')}" placeholder="예) 2026. 12. 1.(화) ~ 12. 10.(목) 17:00까지">
+          <div class="small muted">메인 화면과 공고에 이 문구가 그대로 표시됩니다. 비워 두면 위 접수 시작·마감 일시로 표시합니다. 실제 접수 마감은 위 일시로 처리되니 함께 맞춰 주세요.</div></div>
         <div class="full"><label for="b-desc">안내문</label><textarea id="b-desc" style="min-height:90px">${esc(d.description)}</textarea></div>
         <div><label for="b-addr">수신(하단 문구)</label><input id="b-addr" type="text" value="${esc(d.addressee)}"></div>
         <div><label for="b-foot">참고사항</label><input id="b-foot" type="text" value="${esc(d.footer_note)}"></div>
@@ -1016,6 +1023,7 @@ function renderBuilder() {
   };
   bind('#b-title', 'title'); bind('#b-slug', 'slug', (v) => v.trim().toLowerCase()); bind('#b-status', 'status');
   bind('#b-open', 'open_at', fromLocalInput); bind('#b-close', 'close_at', fromLocalInput);
+  bind('#b-act', 'activity_period', (v) => v.trim()); bind('#b-loc', 'location', (v) => v.trim()); bind('#b-pnote', 'period_note', (v) => v.trim());
   bind('#b-desc', 'description'); bind('#b-addr', 'addressee'); bind('#b-foot', 'footer_note'); bind('#b-show', 'show_result');
   bind('#b-cat', 'category'); bind('#b-count', 'select_count', (v) => Math.max(0, Math.floor(Number(v) || 0)));
   drawNoticeCard();
