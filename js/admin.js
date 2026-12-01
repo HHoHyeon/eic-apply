@@ -310,7 +310,9 @@ function renderSubs() {
       <span style="flex:1"></span>
       <label class="small"><input type="checkbox" id="csv-sens"> 민감정보 포함</label>
       <button class="btn ghost sm" id="btn-csv">엑셀(CSV) 다운로드</button>
+      <button class="btn ghost sm" id="btn-bulk">신청서 일괄 다운로드</button>
       <button class="btn ghost sm" id="btn-select">순위대로 선발 처리</button>
+      <button class="btn ghost sm" id="btn-report">선발 결과보고서</button>
       <button class="btn sm" id="btn-batch" ${S.batchRunning ? 'disabled' : ''}>${S.batchRunning ? '<span class="spinner"></span> AI 평가 중…' : '미평가 건 AI 일괄 평가'}</button>
     </div>
     ${S.subs.length ? `<div class="tablewrap"><table class="list"><thead><tr>
@@ -347,6 +349,8 @@ function renderSubs() {
     inp.addEventListener('change', () => saveManual(inp));
   });
   qs('#btn-csv').addEventListener('click', () => downloadCsv(rows, qs('#csv-sens').checked, R));
+  qs('#btn-bulk').addEventListener('click', () => bulkDownload(rows, R));
+  qs('#btn-report').addEventListener('click', selectionReport);
   qs('#btn-batch').addEventListener('click', batchEvaluate);
   qs('#btn-select').addEventListener('click', selectByRank);
 }
@@ -444,6 +448,12 @@ function csvCell(v) {
 
 function downloadCsv(rows, includeSensitive, R) {
   const f = current();
+  const blob = new Blob([csvText(rows, includeSensitive, R)], { type: 'text/csv;charset=utf-8' });
+  saveBlob(blob, `${f.title.replace(/[\\/:*?"<>|]/g, '')}_접수현황_${fileStamp()}.csv`);
+}
+
+function csvText(rows, includeSensitive, R) {
+  const f = current();
   const fields = (f.fields || []).filter((x) => !['section', 'signature'].includes(x.type));
   const rub = rubricOf();
   const head = ['순위', '접수번호', '접수일시', '상태', ...fields.map((x) => x.label),
@@ -458,13 +468,7 @@ function downloadCsv(rows, includeSensitive, R) {
       aiTotal(s) ?? '', R.get(s.id).complete ? R.get(s.id).total : '', s.ai_eval ? s.ai_eval.summary || '' : '', s.admin_comment || '',
     ].map(csvCell).join(','));
   }
-  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  const d = new Date();
-  a.download = `${f.title.replace(/[\\/:*?"<>|]/g, '')}_접수현황_${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.csv`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return '﻿' + lines.join('\r\n');
 }
 
 // ---------------------------------------------------------------------
@@ -608,31 +612,8 @@ function detailValue(f, v) {
   return t ? nl2br(t) : '<span class="muted">-</span>';
 }
 
-// 원본 HWP와 유사한 표 형태로 출력
-async function printSubmission(s) {
-  const f = current();
-  const snap = s.fields_snapshot && s.fields_snapshot.length ? s.fields_snapshot : f.fields;
-  const w = window.open('', '_blank');
-  if (!w) { toast('팝업이 차단되었습니다. 팝업을 허용해 주세요.', 'error'); return; }
-  w.document.write('<p style="font-family:sans-serif">출력 준비 중…</p>');
-  let sigUrl = '';
-  const sigField = snap.find((x) => x.type === 'signature');
-  if (sigField && s.data[sigField.id] && s.data[sigField.id].path) {
-    try { sigUrl = await api.fileUrl(s.data[sigField.id].path); } catch (_) { sigUrl = ''; }
-  }
-  const halves = snap.filter((x) => x.width === 'half' && x.type !== 'section');
-  const longs = snap.filter((x) => x.width !== 'half' && !['section', 'agree', 'signature'].includes(x.type));
-  const agrees = snap.filter((x) => x.type === 'agree');
-  const pledge = agrees.length ? agrees[agrees.length - 1] : null;
-  const others = agrees.filter((x) => x !== pledge);
-  const cell = (x) => x.sensitive ? esc(s.data[x.id] || '') : esc(valueText(x, s.data[x.id]));
-  const pairRows = [];
-  for (let i = 0; i < halves.length; i += 2) {
-    const a = halves[i], b = halves[i + 1];
-    pairRows.push(`<tr><th>${esc(a.label)}</th><td>${cell(a)}</td>${b ? `<th>${esc(b.label)}</th><td>${cell(b)}</td>` : '<th></th><td></td>'}</tr>`);
-  }
-  const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${esc(s.receipt_no)} ${esc(s.data.name || '')}</title>
-  <style>
+// 원본 HWP와 유사한 표 형태 - 공통 스타일
+const DOC_STYLE = `
     @page { size: A4; margin: 15mm; }
     body { font-family: "Malgun Gothic","Noto Sans KR",sans-serif; font-size: 10.5pt; color:#000; }
     .title { border: 2px solid #000; text-align:center; font-size: 16pt; font-weight: 700; padding: 10px; margin-bottom: 8px; }
@@ -645,10 +626,41 @@ async function printSubmission(s) {
     .addr { font-size: 13pt; font-weight: 700; margin-top: 10px; }
     .note { font-size: 9pt; margin-top: 4px; }
     .meta { font-size: 8.5pt; color:#555; text-align:right; margin-bottom: 4px; }
-    @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } }
-    @media print { .noprint { display:none; } }
-  </style></head><body>
-  <div class="noprint"><button onclick="window.print()" style="padding:8px 20px;font-size:14px">인쇄 / PDF 저장</button></div>
+    .page + .page { break-before: page; page-break-before: always; }
+    @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } .page + .page { margin-top: 40px; border-top: 2px dashed #bbb; padding-top: 30px; } }
+    @media print { .noprint { display:none; } }`;
+
+function snapOf(s) { return s.fields_snapshot && s.fields_snapshot.length ? s.fields_snapshot : current().fields; }
+function sigFieldOf(s) {
+  const sf = snapOf(s).find((x) => x.type === 'signature');
+  return sf && s.data[sf.id] && s.data[sf.id].path ? s.data[sf.id].path : null;
+}
+function fileStamp() {
+  const d = new Date(); const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+function safeFile(v) { return String(v || '').replace(/[\\/:*?"<>|\r\n\t]/g, '').trim().slice(0, 60) || '이름없음'; }
+function dateOfficial(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+}
+
+// 신청서 1건의 본문(HTML 조각)
+function submissionPageHtml(s, sigUrl) {
+  const f = current();
+  const snap = snapOf(s);
+  const halves = snap.filter((x) => x.width === 'half' && x.type !== 'section');
+  const longs = snap.filter((x) => x.width !== 'half' && !['section', 'agree', 'signature'].includes(x.type));
+  const agrees = snap.filter((x) => x.type === 'agree');
+  const pledge = agrees.length ? agrees[agrees.length - 1] : null;
+  const others = agrees.filter((x) => x !== pledge);
+  const cell = (x) => x.sensitive ? esc(s.data[x.id] || '') : esc(valueText(x, s.data[x.id]));
+  const pairRows = [];
+  for (let i = 0; i < halves.length; i += 2) {
+    const a = halves[i], b = halves[i + 1];
+    pairRows.push(`<tr><th>${esc(a.label)}</th><td>${cell(a)}</td>${b ? `<th>${esc(b.label)}</th><td>${cell(b)}</td>` : '<th></th><td></td>'}</tr>`);
+  }
+  return `<div class="page">
   <div class="meta">접수번호 ${esc(s.receipt_no)} · 접수일시 ${esc(fmtDateTime(s.created_at))}</div>
   <div class="title">${esc(f.title)}</div>
   <table>
@@ -664,8 +676,230 @@ async function printSubmission(s) {
       ${f.addressee ? `<div class="addr">${esc(f.addressee)}</div>` : ''}
     </td></tr>
     ${f.footer_note ? `<tr><td colspan="4" class="note">${esc(f.footer_note)}</td></tr>` : ''}
-  </table></body></html>`;
-  w.document.open(); w.document.write(html); w.document.close();
+  </table></div>`;
+}
+
+function docHtml(title, body, { printBtn = true } = {}) {
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${esc(title)}</title>
+  <style>${DOC_STYLE}</style></head><body>
+  ${printBtn ? '<div class="noprint"><button onclick="window.print()" style="padding:8px 20px;font-size:14px">인쇄 / PDF 저장</button></div>' : ''}
+  ${body}</body></html>`;
+}
+
+function openPrintWindow() {
+  const w = window.open('', '_blank');
+  if (!w) { toast('팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.', 'error'); return null; }
+  w.document.write('<p style="font-family:sans-serif">출력 준비 중…</p>');
+  return w;
+}
+
+async function signedUrlOrEmpty(path) {
+  if (!path) return '';
+  try { return await api.fileUrl(path); } catch (_) { return ''; }
+}
+
+async function printSubmission(s) {
+  const w = openPrintWindow(); if (!w) return;
+  const sigUrl = await signedUrlOrEmpty(sigFieldOf(s));
+  w.document.open(); w.document.write(docHtml(`${s.receipt_no} ${s.data.name || ''}`, submissionPageHtml(s, sigUrl))); w.document.close();
+}
+
+// ---------------------------------------------------------------------
+// 신청서 일괄 다운로드: ① 한 번에 출력(PDF 저장) ② ZIP(신청서 + 첨부파일 + 목록)
+// ---------------------------------------------------------------------
+async function bulkDownload(rows, R) {
+  if (!rows.length) { toast('내려받을 신청서가 없습니다.', 'error'); return; }
+  const attachBytes = rows.reduce((a, s) => a + snapOf(s).filter((x) => x.type === 'file')
+    .reduce((b, x) => b + (Array.isArray(s.data[x.id]) ? s.data[x.id].reduce((c, y) => c + (y.size || 0), 0) : 0), 0), 0);
+  const choice = await ask(`현재 목록(검색·상태 필터 적용) ${rows.length}건의 신청서를 내려받습니다.`, {
+    okText: '내려받기',
+    choices: [
+      { value: 'print', label: '전체 신청서 한 번에 출력 (인쇄 / PDF 저장, 1건당 1쪽)' },
+      { value: 'zip', label: `ZIP 파일: 신청서 + 첨부파일 + 접수목록 (첨부 약 ${fmtSize(attachBytes)})` },
+    ],
+  });
+  if (!choice) return;
+  if (choice === 'print') return bulkPrint(rows);
+  return bulkZip(rows, R);
+}
+
+async function bulkPrint(rows) {
+  const w = openPrintWindow(); if (!w) return;
+  const pages = [];
+  for (const s of rows) pages.push(submissionPageHtml(s, await signedUrlOrEmpty(sigFieldOf(s))));
+  w.document.open(); w.document.write(docHtml(`${current().title} 신청서 ${rows.length}건`, pages.join('\n'))); w.document.close();
+}
+
+async function fetchBlob(path) {
+  const url = await api.fileUrl(path);
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.blob();
+}
+function blobToDataUrl(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+}
+
+async function bulkZip(rows, R) {
+  const btn = qs('#btn-bulk');
+  const setBtn = (t) => { if (btn) { btn.disabled = !!t; btn.innerHTML = t ? `<span class="spinner"></span> ${esc(t)}` : '신청서 일괄 다운로드'; } };
+  setBtn('ZIP 준비 중…');
+  const failed = [];
+  try {
+    const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+    const zip = new JSZip();
+    const f = current();
+    let i = 0;
+    for (const s of rows) {
+      i++; setBtn(`ZIP 만드는 중… ${i}/${rows.length}`);
+      const dir = zip.folder(`${String(i).padStart(3, '0')}_${safeFile(s.receipt_no)}_${safeFile(s.data.name)}`);
+      // 서명은 파일 안에 넣어 오프라인에서도 보이게 함
+      let sig = '';
+      const sp = sigFieldOf(s);
+      if (sp) { try { sig = await blobToDataUrl(await fetchBlob(sp)); } catch (_) { failed.push(`${s.receipt_no} 서명`); } }
+      dir.file('신청서.html', docHtml(`${s.receipt_no} ${s.data.name || ''}`, submissionPageHtml(s, sig)));
+      const used = new Set();
+      for (const fld of snapOf(s).filter((x) => x.type === 'file')) {
+        for (const att of Array.isArray(s.data[fld.id]) ? s.data[fld.id] : []) {
+          let name = safeFile(att.name);
+          for (let k = 2; used.has(name); k++) name = safeFile(att.name).replace(/(\.[^.]*)?$/, `(${k})$1`);
+          used.add(name);
+          try { dir.file(`첨부/${name}`, await fetchBlob(att.path)); } catch (_) { failed.push(`${s.receipt_no} ${att.name}`); }
+        }
+      }
+    }
+    zip.file('접수목록.csv', csvText(rows, true, R));
+    if (failed.length) zip.file('내려받기_실패목록.txt', failed.join('\r\n'));
+    setBtn('압축 중…');
+    const blob = await zip.generateAsync({ type: 'blob' });
+    saveBlob(blob, `${safeFile(f.title)}_신청서일괄_${fileStamp()}.zip`);
+    toast(failed.length ? `ZIP을 만들었습니다. ${failed.length}개 파일은 받지 못했습니다(ZIP 안 실패목록 참고).` : `${rows.length}건 ZIP 다운로드를 시작했습니다.`, failed.length ? 'error' : 'ok');
+  } catch (e) {
+    toast('ZIP 만들기 실패: ' + e.message, 'error');
+  }
+  setBtn('');
+}
+
+function saveBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---------------------------------------------------------------------
+// 선발 결과보고서 (평가 기준·점수·순위·선발 결과)
+// ---------------------------------------------------------------------
+async function selectionReport() {
+  const f = current();
+  const rub = rubricOf();
+  if (!rub.length) { toast('"평가 기준·AI" 탭에서 평가 항목을 먼저 등록하세요.', 'error'); return; }
+  if (!S.subs.length) { toast('접수된 신청서가 없습니다.', 'error'); return; }
+  const opt = await ask('선발 결과보고서를 만듭니다. 개인정보 표시 방법을 고르세요.', {
+    okText: '보고서 만들기',
+    choices: [
+      { value: 'name', label: '성명 표시, 학번 일부 가림 (권장)' },
+      { value: 'full', label: '성명·학번 모두 표시' },
+      { value: 'mask', label: '성명·학번 모두 일부 가림 (외부 공유용)' },
+    ],
+  });
+  if (!opt) return;
+  const w = openPrintWindow(); if (!w) return;
+
+  const R = ranking();
+  const order = S.subs.slice().sort((a, b) => {
+    const x = R.get(a.id), y = R.get(b.id);
+    if (x.complete !== y.complete) return x.complete ? -1 : 1;
+    if (x.complete) return x.rank - y.rank || String(a.receipt_no).localeCompare(String(b.receipt_no));
+    return String(a.receipt_no).localeCompare(String(b.receipt_no));
+  });
+  const nm = (s) => esc(opt === 'mask' ? mask(s.data.name || '') : (s.data.name || ''));
+  const sid = (s) => opt === 'full' ? esc(s.data.student_id || '') : esc(mask(s.data.student_id || ''));
+  const cnt = (st) => S.subs.filter((s) => s.status === st).length;
+  const incomplete = S.subs.filter((s) => !R.get(s.id).complete).length;
+  const overridden = S.subs.filter((s) => rub.some((r) => !r.manual && s.admin_scores && s.admin_scores[r.id] !== undefined && s.admin_scores[r.id] !== null && s.admin_scores[r.id] !== '')).length;
+  const aiDone = S.subs.filter((s) => s.ai_eval).length;
+  const models = [...new Set(S.subs.map((s) => s.ai_eval && s.ai_eval.model).filter(Boolean))];
+  const tb = tiebreakIds().map((id) => (rub.find((r) => r.id === id) || {}).name).filter(Boolean);
+  const winners = order.filter((s) => s.status === 'selected');
+  const isOver = (s, r) => !r.manual && s.admin_scores && s.admin_scores[r.id] !== undefined && s.admin_scores[r.id] !== null && s.admin_scores[r.id] !== '';
+  const period = f.open_at || f.close_at ? `${f.open_at ? fmtDateTime(f.open_at) : ''} ~ ${f.close_at ? fmtDateTime(f.close_at) : ''}` : '(확인 필요)';
+
+  const body = `
+  <style>
+    .rpt h1 { text-align:center; font-size:17pt; margin: 6px 0 4px; }
+    .rpt .sub { text-align:center; font-size:10pt; color:#333; margin-bottom: 14px; }
+    .rpt h2 { font-size: 12pt; margin: 18px 0 6px; }
+    .rpt table th { width:auto; }
+    .rpt td.c, .rpt th.c { text-align:center; vertical-align: middle; }
+    .rpt td.n { text-align:right; vertical-align: middle; }
+    .rpt table.score { font-size: 9pt; table-layout: auto; }
+    .rpt table.score td.dept { min-width: 80px; }
+    .rpt td.nw, .rpt th.nw { white-space: nowrap; }
+    .rpt table.score th, .rpt table.score td { padding: 4px 5px; }
+    .rpt .warn { color:#b00020; }
+    .rpt ul { margin: 4px 0 0 18px; padding:0; }
+    .rpt .small { font-size: 8.5pt; color:#444; }
+    .rpt .ev { margin: 6px 0 10px; }
+    .rpt .ev b { display:inline-block; min-width: 140px; }
+  </style>
+  <div class="rpt">
+  <h1>${esc(f.title)}<br>참가학생 선발 결과보고</h1>
+  <div class="sub">${esc(ORG_NAME)} · ${esc(dateOfficial())}</div>
+
+  <h2>1. 개요</h2>
+  <table>
+    <colgroup><col style="width:22%"><col></colgroup>
+    <tr><th>모집명</th><td>${esc(f.title)} (${esc(CATEGORY_LABELS[f.category] || '프로그램')})</td></tr>
+    <tr><th>접수 기간</th><td>${esc(period)}</td></tr>
+    <tr><th>접수 인원</th><td>${S.subs.length}명</td></tr>
+    <tr><th>선발 인원</th><td>계획 ${selectCount() ? `${selectCount()}명` : '(확인 필요)'} / 선발 ${cnt('selected')}명 · 미선발 ${cnt('rejected')}명${cnt('hold') ? ` · 보류 ${cnt('hold')}명` : ''}${cnt('submitted') + cnt('reviewing') ? ` · 미결정 ${cnt('submitted') + cnt('reviewing')}명` : ''}</td></tr>
+    <tr><th>평가 방법</th><td>서류 평가 ${maxTotal()}점 만점. ${rub.filter((r) => !r.manual).length ? `${esc(rub.filter((r) => !r.manual).map((r) => r.name).join('·'))}은 AI 평가 점수를 참고하여 관리자가 검토${overridden ? `(관리자 수정 ${overridden}건)` : ''}` : ''}${rub.filter((r) => r.manual).length ? `, ${esc(rub.filter((r) => r.manual).map((r) => r.name).join('·'))}은 관리자 직접 입력` : ''}.</td></tr>
+  </table>
+
+  <h2>2. 평가 기준</h2>
+  <table>
+    <colgroup><col style="width:20%"><col><col style="width:9%"><col style="width:20%"></colgroup>
+    <tr><th class="c">평가 항목</th><th class="c">평가 내용</th><th class="c">배점</th><th class="c">평가 방식</th></tr>
+    ${rub.map((r) => `<tr><td class="c">${esc(r.name)}</td><td>${esc(r.description || '')}</td><td class="c">${esc(r.max)}</td><td class="c nw">${r.manual ? '관리자 입력' : 'AI 참고·관리자 검토'}</td></tr>`).join('')}
+    <tr><th class="c" colspan="2">합계</th><th class="c">${maxTotal()}</th><th></th></tr>
+  </table>
+  <p class="small">동점자 처리: 총점이 같으면 ${tb.length ? esc(tb.join(' > ')) + ' 점수 순으로 비교' : '(기준 미설정)'}</p>
+
+  <h2>3. 평가 결과</h2>
+  ${incomplete ? `<p class="warn">※ 점수 미완료 ${incomplete}건은 순위에서 제외되어 표 아래쪽에 표시됩니다.</p>` : ''}
+  <table class="score">
+    <tr><th class="c" style="width:6%">순위</th><th class="c" style="width:13%">접수번호</th><th class="c" style="width:9%">성명</th><th class="c">학과</th><th class="c" style="width:11%">학번</th>
+      ${rub.map((r) => `<th class="c" style="width:8%">${esc(r.name)}<br>(${esc(r.max)})</th>`).join('')}
+      <th class="c" style="width:7%">총점</th><th class="c" style="width:7%">결과</th></tr>
+    ${order.map((s) => { const r = R.get(s.id); return `<tr>
+      <td class="c">${r.complete ? `${r.rank}${r.tied ? '<br><span class="small">동점</span>' : ''}` : '-'}</td>
+      <td class="c">${esc(s.receipt_no)}</td><td class="c">${nm(s)}</td><td class="c dept">${esc(s.data.dept || '')}</td><td class="c nw">${sid(s)}</td>
+      ${rub.map((x) => { const v = finalScore(s, x.id); return `<td class="n">${v === null || Number.isNaN(v) ? '-' : esc(v)}${isOver(s, x) ? '*' : ''}</td>`; }).join('')}
+      <td class="n"><b>${r.complete ? esc(r.total) : '-'}</b></td>
+      <td class="c">${esc(STATUS_LABELS[s.status] || s.status)}</td></tr>`; }).join('')}
+  </table>
+  <p class="small">* 관리자가 AI 점수를 수정한 항목. 점수는 관리자 수정 점수를 우선 반영함.</p>
+
+  <h2>4. 선발 결과</h2>
+  ${winners.length ? `<table>
+    <tr><th class="c" style="width:10%">연번</th><th class="c" style="width:12%">순위</th><th class="c">학과</th><th class="c" style="width:16%">성명</th><th class="c" style="width:18%">학번</th><th class="c" style="width:12%">총점</th></tr>
+    ${winners.map((s, i) => { const r = R.get(s.id); return `<tr><td class="c">${i + 1}</td><td class="c">${r.complete ? r.rank : '-'}</td><td class="c">${esc(s.data.dept || '')}</td><td class="c">${nm(s)}</td><td class="c">${sid(s)}</td><td class="c">${r.complete ? esc(r.total) : '-'}</td></tr>`; }).join('')}
+  </table>` : '<p class="warn">아직 "선발" 상태로 지정된 신청자가 없습니다. 접수 현황에서 "순위대로 선발 처리" 후 다시 출력하세요.</p>'}
+
+  <h2>5. 비고</h2>
+  <ul>
+    <li>AI 평가: ${aiDone}/${S.subs.length}건 실시${models.length ? ` (사용 모델: ${esc(models.join(', '))})` : ''}. AI 점수는 보조 자료이며 최종 점수와 선발은 관리자 검토를 거쳐 결정함.</li>
+    <li>AI 평가에는 신청서의 평가 대상 문항만 전달되었고 성명·학번·연락처·첨부파일은 전달되지 않음.</li>
+    ${incomplete ? `<li class="warn">점수 미완료 ${incomplete}건: 모든 평가 항목 점수 입력 후 다시 출력 필요.</li>` : ''}
+  </ul>
+
+  ${S.subs.some((s) => s.ai_eval && s.ai_eval.summary) ? `
+  <h2 style="break-before:page;page-break-before:always">[붙임] 신청자별 AI 평가 의견</h2>
+  ${order.filter((s) => s.ai_eval).map((s) => `<div class="ev"><b>${esc(s.receipt_no)} ${nm(s)}</b> ${esc(s.ai_eval.summary || '')}
+    ${s.admin_comment ? `<div class="small">관리자 의견: ${esc(s.admin_comment)}</div>` : ''}</div>`).join('')}` : ''}
+  </div>`;
+  w.document.open(); w.document.write(docHtml(`${f.title} 선발 결과보고`, body)); w.document.close();
 }
 
 // =====================================================================
