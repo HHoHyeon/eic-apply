@@ -629,7 +629,12 @@ const DOC_STYLE = `
     .note { font-size: 9pt; margin-top: 4px; }
     .meta { font-size: 8.5pt; color:#555; text-align:right; margin-bottom: 4px; }
     .page + .page { break-before: page; page-break-before: always; }
-    @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } .page + .page { margin-top: 40px; border-top: 2px dashed #bbb; padding-top: 30px; } }
+    .att-page { break-before: page; page-break-before: always; }
+    .att-page img { display: block; max-width: 100%; max-height: 255mm; margin: 0 auto; object-fit: contain; }
+    .att-h { font-size: 9pt; color: #333; border-bottom: 1px solid #999; padding-bottom: 3px; margin-bottom: 6px; }
+    .att-h span { color: #777; }
+    .att-note ul { line-height: 1.8; }
+    @media screen { body { max-width: 800px; margin: 20px auto; } .noprint { text-align:center; margin: 14px; } .att-page { margin-top: 40px; border-top: 2px dashed #bbb; padding-top: 30px; } .page + .page { margin-top: 40px; border-top: 2px dashed #bbb; padding-top: 30px; } }
     @media print { .noprint { display:none; } }`;
 
 function snapOf(s) { return s.fields_snapshot && s.fields_snapshot.length ? s.fields_snapshot : current().fields; }
@@ -704,10 +709,88 @@ async function signedUrlOrEmpty(path) {
   try { return await api.fileUrl(path); } catch (_) { return ''; }
 }
 
+// ---------------------------------------------------------------------
+// 첨부파일을 양식 뒤쪽 페이지로 출력
+//   이미지(PNG·JPG·GIF·WEBP): 그대로 한 쪽씩
+//   PDF: 각 쪽을 그림으로 바꿔 한 쪽씩 (파일당 최대 PDF_MAX_PAGES쪽)
+//   HWP·오피스·ZIP 등: 브라우저에서 그릴 수 없어 파일 이름만 안내
+// ---------------------------------------------------------------------
+const PDF_MAX_PAGES = 30;
+const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+const extOf = (name) => { const i = String(name || '').lastIndexOf('.'); return i > 0 ? String(name).slice(i + 1).toLowerCase() : ''; };
+let _pdfjs = null;
+async function pdfLib() {
+  if (_pdfjs) return _pdfjs;
+  _pdfjs = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
+  _pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+  return _pdfjs;
+}
+async function pdfToImages(blob) {
+  const pdfjs = await pdfLib();
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+  const out = [];
+  const n = Math.min(pdf.numPages, PDF_MAX_PAGES);
+  for (let p = 1; p <= n; p++) {
+    const page = await pdf.getPage(p);
+    const vp = page.getViewport({ scale: 1.6 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    out.push(canvas.toDataURL('image/jpeg', 0.85));
+  }
+  return { images: out, total: pdf.numPages };
+}
+
+function attachmentsOf(s) {
+  const list = [];
+  for (const f of snapOf(s).filter((x) => x.type === 'file')) {
+    for (const a of Array.isArray(s.data[f.id]) ? s.data[f.id] : []) list.push({ field: f.label, ...a });
+  }
+  return list;
+}
+
+async function attachmentPagesHtml(s, progress = () => {}) {
+  const atts = attachmentsOf(s);
+  if (!atts.length) return '';
+  const pages = [];
+  const skipped = [];
+  const head = (a, i, extra = '') => `<div class="att-h">[첨부 ${i + 1}/${atts.length}] ${esc(a.field)} · ${esc(a.name)}${extra} <span>(접수번호 ${esc(s.receipt_no)} ${esc(s.data.name || '')})</span></div>`;
+  for (let i = 0; i < atts.length; i++) {
+    const a = atts[i];
+    const ext = extOf(a.name);
+    progress(`첨부파일 준비 중… ${i + 1}/${atts.length} (${a.name})`);
+    try {
+      if (IMG_EXT.includes(ext)) {
+        const url = await blobToDataUrl(await fetchBlob(a.path));
+        pages.push(`<div class="att-page">${head(a, i)}<img src="${esc(url)}" alt="${esc(a.name)}"></div>`);
+      } else if (ext === 'pdf') {
+        const { images, total } = await pdfToImages(await fetchBlob(a.path));
+        images.forEach((url, p) => pages.push(`<div class="att-page">${head(a, i, ` (${p + 1}/${total}쪽)`)}<img src="${esc(url)}" alt="${esc(a.name)} ${p + 1}쪽"></div>`));
+        if (total > images.length) skipped.push(`${a.name} (${images.length + 1}쪽 이후 ${total - images.length}쪽은 원본 파일로 확인)`);
+      } else {
+        skipped.push(`${a.name} (${ext.toUpperCase() || '알 수 없는 형식'}: 브라우저에서 출력할 수 없어 원본 파일로 확인)`);
+      }
+    } catch (e) {
+      skipped.push(`${a.name} (불러오지 못함: ${e.message})`);
+    }
+  }
+  if (skipped.length) {
+    pages.push(`<div class="att-page att-note"><div class="att-h">[첨부] 출력하지 못한 파일 <span>(접수번호 ${esc(s.receipt_no)} ${esc(s.data.name || '')})</span></div>
+      <ul>${skipped.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+      <p class="small">관리자 화면의 상세 보기에서 파일을 내려받아 확인하세요.</p></div>`);
+  }
+  return pages.join('\n');
+}
+
+function setPrintProgress(w, msg) {
+  try { w.document.body.innerHTML = `<p style="font-family:sans-serif">${esc(msg)}</p>`; } catch (_) { /* 창이 닫힘 */ }
+}
+
 async function printSubmission(s) {
   const w = openPrintWindow(); if (!w) return;
   const sigUrl = await signedUrlOrEmpty(sigFieldOf(s));
-  w.document.open(); w.document.write(docHtml(`${s.receipt_no} ${s.data.name || ''}`, submissionPageHtml(s, sigUrl))); w.document.close();
+  const att = await attachmentPagesHtml(s, (m) => setPrintProgress(w, m));
+  w.document.open(); w.document.write(docHtml(`${s.receipt_no} ${s.data.name || ''}`, submissionPageHtml(s, sigUrl) + att)); w.document.close();
 }
 
 // ---------------------------------------------------------------------
@@ -720,19 +803,26 @@ async function bulkDownload(rows, R) {
   const choice = await ask(`현재 목록(검색·상태 필터 적용) ${rows.length}건의 신청서를 내려받습니다.`, {
     okText: '내려받기',
     choices: [
-      { value: 'print', label: '전체 신청서 한 번에 출력 (인쇄 / PDF 저장, 1건당 1쪽)' },
+      { value: 'print_att', label: '전체 신청서 한 번에 출력 + 각 신청서 뒤에 첨부파일 (인쇄 / PDF 저장)' },
+      { value: 'print', label: '전체 신청서 한 번에 출력, 첨부파일 제외 (1건당 1쪽)' },
       { value: 'zip', label: `ZIP 파일: 신청서 + 첨부파일 + 접수목록 (첨부 약 ${fmtSize(attachBytes)})` },
     ],
   });
   if (!choice) return;
-  if (choice === 'print') return bulkPrint(rows);
+  if (choice === 'print' || choice === 'print_att') return bulkPrint(rows, choice === 'print_att');
   return bulkZip(rows, R);
 }
 
-async function bulkPrint(rows) {
+async function bulkPrint(rows, withAttach) {
   const w = openPrintWindow(); if (!w) return;
   const pages = [];
-  for (const s of rows) pages.push(submissionPageHtml(s, await signedUrlOrEmpty(sigFieldOf(s))));
+  let i = 0;
+  for (const s of rows) {
+    i++;
+    setPrintProgress(w, `신청서 준비 중… ${i}/${rows.length}`);
+    pages.push(submissionPageHtml(s, await signedUrlOrEmpty(sigFieldOf(s))));
+    if (withAttach) pages.push(await attachmentPagesHtml(s, (m) => setPrintProgress(w, `[${i}/${rows.length}] ${m}`)));
+  }
   w.document.open(); w.document.write(docHtml(`${current().title} 신청서 ${rows.length}건`, pages.join('\n'))); w.document.close();
 }
 
