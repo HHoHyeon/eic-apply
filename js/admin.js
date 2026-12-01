@@ -4,7 +4,7 @@ import { FIELD_TYPES, STATUS_LABELS, CATEGORY_LABELS, defaultForm, contestForm, 
 import { parseDocument } from './docparse.js';
 import { extractNotice, mergeNotice, noticeHtml, scheduleHtml } from './notice.js';
 import {
-  esc, nl2br, qs, qsa, fmtDateTime, fmtDateKo, toLocalInput, fromLocalInput, mask, fmtSize,
+  esc, nl2br, qs, qsa, fmtDateTime, fmtDateKo, mask, fmtSize, parseKoDateTime, fmtDateInput, fmtDateWk,
   valueText, formPeriodState, toast, modeBanner, ask,
 } from './common.js';
 
@@ -25,6 +25,7 @@ const S = {
   filter: { q: '', status: '' },
   sort: { key: 'rank', dir: 1 },
   batchRunning: false,
+  badDates: new Set(),  // 알아볼 수 없는 날짜가 입력된 칸 id
 };
 
 const TEXTLIKE = ['text', 'textarea', 'email', 'tel', 'number', 'date', 'select', 'radio', 'checkbox'];
@@ -948,6 +949,7 @@ function validateDraft(d) {
     if (rids.has(r.id)) return '평가 항목 키가 중복됩니다.';
     rids.add(r.id);
   }
+  if (S.badDates.has('b-open') || S.badDates.has('b-close')) return '접수 시작·마감 날짜를 확인하세요. 예) 2026. 12. 1. 09:00';
   if (d.open_at && d.close_at && new Date(d.open_at) > new Date(d.close_at)) return '접수 시작이 마감보다 늦습니다.';
   d.tiebreak = orderedTiebreak(d);
   d.select_count = Math.max(0, Math.floor(Number(d.select_count) || 0));
@@ -968,6 +970,33 @@ async function saveDraftForm() {
   }
 }
 
+// 접수 일시 수기 입력칸 (입력하면 아래에 어떻게 인식했는지 표시)
+function dateInput(id, iso, ph) {
+  S.badDates.delete(id);
+  return `<input id="${id}" type="text" autocomplete="off" value="${esc(fmtDateInput(iso))}" placeholder="${esc(ph)}">
+    <div class="small" id="${id}-hint" style="color:var(--muted)">${iso ? esc('→ ' + fmtDateWk(iso)) : '날짜와 시간을 직접 입력하세요.'}</div>`;
+}
+function dateField(id, label, iso, ph, note = '') {
+  return `<div><label for="${id}">${esc(label)}</label>${dateInput(id, iso, ph)}${note ? `<div class="small muted">${esc(note)}</div>` : ''}</div>`;
+}
+function bindDate(sel, obj, key, isEnd, after = () => {}) {
+  const inp = qs(sel); const id = inp.id; const hint = qs('#' + id + '-hint');
+  const upd = (commit) => {
+    const r = parseKoDateTime(inp.value, isEnd);
+    if (r.error) {
+      S.badDates.add(id); hint.style.color = 'var(--danger)'; hint.textContent = r.error;
+    } else {
+      S.badDates.delete(id); obj[key] = r.iso;
+      hint.style.color = 'var(--muted)';
+      hint.textContent = r.iso ? '→ ' + fmtDateWk(r.iso) + ' 로 저장됩니다.' : '비워 두면 사용하지 않습니다.';
+      if (commit && r.iso) inp.value = fmtDateInput(r.iso);
+    }
+    after();
+  };
+  inp.addEventListener('input', () => upd(false));
+  inp.addEventListener('change', () => upd(true));
+}
+
 function renderBuilder() {
   const d = S.draft;
   const body = qs('#tab-body');
@@ -986,9 +1015,8 @@ function renderBuilder() {
           <option value="draft" ${d.status === 'draft' ? 'selected' : ''}>비공개(작성중)</option>
           <option value="open" ${d.status === 'open' ? 'selected' : ''}>접수중</option>
           <option value="closed" ${d.status === 'closed' ? 'selected' : ''}>마감</option></select></div>
-        <div><label for="b-open">접수 시작(선택)</label><input id="b-open" type="datetime-local" value="${esc(toLocalInput(d.open_at))}"></div>
-        <div><label for="b-close">접수 마감(선택)</label><input id="b-close" type="datetime-local" value="${esc(toLocalInput(d.close_at))}">
-          <div class="small muted">이 일시에 맞춰 자동으로 접수가 열리고 닫힙니다.</div></div>
+        ${dateField('b-open', '접수 시작(선택)', d.open_at, '예) 2026. 12. 1. 09:00')}
+        ${dateField('b-close', '접수 마감(선택)', d.close_at, '예) 2026. 12. 10. 17:00', '이 일시에 맞춰 자동으로 접수가 열리고 닫힙니다. 시간을 안 쓰면 마감은 그날 23:59입니다.')}
         <div class="full" style="border-top:1px solid var(--line);padding-top:12px"><b>메인 화면 카드 표시</b>
           <div class="small muted">메인 화면의 프로그램 카드에 크게 표시됩니다. 비워 두면 공고(계획안) 내용이나 접수 일시로 자동 표시합니다.</div></div>
         <div><label for="b-act">일정(활동 기간)</label><input id="b-act" type="text" value="${esc(d.activity_period || '')}" placeholder="${esc((d.notice && d.notice.activity_period) || '예) 2026. 11. 19.(목) ~ 11. 21.(토) / 2박 3일')}"></div>
@@ -1022,7 +1050,7 @@ function renderBuilder() {
     qs(sel).addEventListener('change', (e) => { d[key] = conv(e.target.type === 'checkbox' ? e.target.checked : e.target.value); markDirty(); });
   };
   bind('#b-title', 'title'); bind('#b-slug', 'slug', (v) => v.trim().toLowerCase()); bind('#b-status', 'status');
-  bind('#b-open', 'open_at', fromLocalInput); bind('#b-close', 'close_at', fromLocalInput);
+  bindDate('#b-open', d, 'open_at', false, markDirty); bindDate('#b-close', d, 'close_at', true, markDirty);
   bind('#b-act', 'activity_period', (v) => v.trim()); bind('#b-loc', 'location', (v) => v.trim()); bind('#b-pnote', 'period_note', (v) => v.trim());
   bind('#b-desc', 'description'); bind('#b-addr', 'addressee'); bind('#b-foot', 'footer_note'); bind('#b-show', 'show_result');
   bind('#b-cat', 'category'); bind('#b-count', 'select_count', (v) => Math.max(0, Math.floor(Number(v) || 0)));
@@ -1350,8 +1378,8 @@ function renderPlan() {
         <div><label for="p-tpl">신청서 양식·평가 기준</label><select id="p-tpl">
           ${program.map((f) => `<option value="${esc(f.id)}" ${P.template === f.id ? 'selected' : ''}>${esc(f.title)} 양식 복사</option>`).join('')}
           <option value="default" ${P.template === 'default' ? 'selected' : ''}>기본 지원신청서 양식</option></select></div>
-        <div><label for="p-open">접수 시작</label><input id="p-open" type="datetime-local" value="${esc(toLocalInput(P.open_at))}"></div>
-        <div><label for="p-close">접수 마감 <span class="req">*</span></label><input id="p-close" type="datetime-local" value="${esc(toLocalInput(P.close_at))}">
+        ${dateField('p-open', '접수 시작', P.open_at, '예) 2026. 12. 1. 09:00')}
+        <div><label for="p-close">접수 마감 <span class="req">*</span></label>${dateInput('p-close', P.close_at, '예) 2026. 12. 10. 17:00')}
           <div class="small" style="color:${past ? 'var(--danger)' : 'var(--muted)'}">${n.deadline_text ? `계획안의 모집기간: ${esc(n.deadline_text)} (주관기관 기준). ` : ''}${past ? '이미 지난 날짜입니다. 학내 접수 마감을 다시 정하세요.' : '학내 선발 일정을 고려해 조정하세요.'}</div></div>
         <div class="full"><label><input type="checkbox" id="p-attach" ${P.attach ? 'checked' : ''}> 계획안 원문을 공고에 첨부(학생이 내려받기)</label></div>
       </div>
@@ -1363,7 +1391,7 @@ function renderPlan() {
       <button class="btn ghost" id="p-preview">미리보기</button>
     </div>`;
   const bindv = (sel, key, conv = (v) => v) => qs(sel).addEventListener('input', (e) => { P[key] = conv(e.target.type === 'checkbox' ? e.target.checked : e.target.value); });
-  bindv('#p-title', 'title'); bindv('#p-cap', 'capacity'); bindv('#p-open', 'open_at', fromLocalInput); bindv('#p-close', 'close_at', fromLocalInput);
+  bindv('#p-title', 'title'); bindv('#p-cap', 'capacity'); bindDate('#p-open', P, 'open_at', false); bindDate('#p-close', P, 'close_at', true);
   qs('#p-tpl').addEventListener('change', (e) => { P.template = e.target.value; });
   qs('#p-attach').addEventListener('change', (e) => { P.attach = e.target.checked; });
   qs('#p-close').addEventListener('change', () => renderPlan());
@@ -1380,6 +1408,7 @@ async function publishPlan(status) {
   if (!P.title.trim()) { toast('공고 제목을 입력하세요.', 'error'); return; }
   const cap = Math.floor(Number(P.capacity));
   if (!(cap > 0)) { toast('모집 인원을 입력하세요.', 'error'); qs('#p-cap').focus(); return; }
+  if (S.badDates.has('p-open') || S.badDates.has('p-close')) { toast('접수 시작·마감 날짜를 확인하세요. 예) 2026. 12. 1. 09:00', 'error'); return; }
   if (!P.close_at) { toast('접수 마감 일시를 입력하세요.', 'error'); return; }
   if (status === 'open' && new Date(P.close_at) < new Date()) { toast('접수 마감이 이미 지났습니다. 날짜를 확인하세요.', 'error'); return; }
   if (P.open_at && new Date(P.open_at) > new Date(P.close_at)) { toast('접수 시작이 마감보다 늦습니다.', 'error'); return; }

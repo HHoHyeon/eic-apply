@@ -68,8 +68,43 @@ export function formPeriodState(form) {
   return { open: true, label: '접수 중' };
 }
 
+// ---------------------------------------------------------------------
+// 접수 일시 수기 입력: "2026. 12. 1. 09:00", "2026-12-10 17:00", "2026.12.10(목) 오후 5시", "12. 10." 등
+//   시간을 안 쓰면 시작은 00:00, 마감은 23:59. 한국 시간(+09:00) 기준.
+//   반환: { iso } 또는 { error }. 빈칸이면 { iso: null }
+// ---------------------------------------------------------------------
+export function parseKoDateTime(text, isEnd = false) {
+  const s = String(text || '').trim();
+  if (!s) return { iso: null };
+  const m = s.match(/^(?:(\d{4})\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*[.일]?\s*(?:\(\s*[일월화수목금토]\s*\)\s*)?(?:(오전|오후|AM|PM|am|pm)\s*)?(?:(\d{1,2})\s*(?::|시)\s*(\d{1,2})?\s*분?)?\s*(?:까지|부터)?$/);
+  if (!m) return { error: '날짜를 알아볼 수 없습니다. 예) 2026. 12. 1. 09:00' };
+  const year = m[1] ? Number(m[1]) : new Date().getFullYear();
+  const mon = Number(m[2]), day = Number(m[3]);
+  let h = m[5] !== undefined ? Number(m[5]) : (isEnd ? 23 : 0);
+  const min = m[6] !== undefined ? Number(m[6]) : (m[5] !== undefined ? 0 : (isEnd ? 59 : 0));
+  const ap = (m[4] || '').toLowerCase();
+  if ((ap === '오후' || ap === 'pm') && h < 12) h += 12;
+  if ((ap === '오전' || ap === 'am') && h === 12) h = 0;
+  if (mon < 1 || mon > 12 || day < 1 || day > 31 || h > 23 || min > 59) return { error: '날짜나 시간 값이 올바르지 않습니다.' };
+  const p = (n) => String(n).padStart(2, '0');
+  const d = new Date(`${year}-${p(mon)}-${p(day)}T${p(h)}:${p(min)}:00+09:00`);
+  // 2월 30일처럼 없는 날짜는 다음 달로 넘어가므로 되돌려 확인
+  const back = new Date(d.getTime() + 9 * 3600e3);
+  if (Number.isNaN(d.getTime()) || back.getUTCMonth() + 1 !== mon || back.getUTCDate() !== day) return { error: '없는 날짜입니다.' };
+  return { iso: d.toISOString() };
+}
+
+// 입력칸에 다시 보여줄 형식: 2026. 12. 1. 09:00
+export function fmtDateInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}. ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 // 2026. 12. 1.(화) 09:00  (시작과 같은 해면 마감 쪽 연도 생략)
-function fmtDateWk(iso, base) {
+export function fmtDateWk(iso, base) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const wk = '일월화수목금토'[d.getDay()];
