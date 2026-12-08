@@ -205,6 +205,19 @@ function dupMap() {
 // ---- 순위 계산: 총점 내림차순 → 동점자 처리 우선순위 항목 점수 내림차순 ----
 function manualRubric() { return rubricOf().filter((r) => r.manual); }
 
+// ---- 학점 환산: 수기 항목 중 "학점 환산"을 켠 항목은 학점(4.5 만점)을 입력받아 배점으로 환산
+//   환산 점수 = 학점 ÷ 4.5 × 배점 (소수 둘째 자리 반올림)
+//   admin_scores[항목id] = 환산 점수(총점에 반영), admin_scores[항목id + '__gpa'] = 입력한 학점(기록용)
+const GPA_SUFFIX = '__gpa';
+function isGpa(r) { return !!(r && r.manual && r.gpa); }
+function gpaScale(r) { return Number(r.gpa_scale) > 0 ? Number(r.gpa_scale) : 4.5; }
+function gpaToScore(r, g) { return Math.round((Number(g) / gpaScale(r)) * Number(r.max) * 100) / 100; }
+function gpaRaw(s, r) {
+  const v = s.admin_scores ? s.admin_scores[r.id + GPA_SUFFIX] : undefined;
+  return v === undefined || v === null || v === '' ? '' : v;
+}
+function gpaRule(r) { return `학점 ÷ ${gpaScale(r)} × ${r.max}`; }
+
 function tiebreakIds() {
   const ids = new Set(rubricOf().map((r) => r.id));
   return (current().tiebreak || []).filter((id) => ids.has(id));
@@ -319,7 +332,7 @@ function renderSubs() {
     </div>
     ${S.subs.length ? `<div class="tablewrap"><table class="list"><thead><tr>
       ${th('rank', '순위')}${th('receipt_no', '접수번호')}${th('name', '성명')}${th('dept', '학과')}${th('student_id', '학번')}
-      ${man.map((r) => th('m:' + r.id, `${esc(r.name)}/${esc(r.max)}`, 'num')).join('')}
+      ${man.map((r) => th('m:' + r.id, isGpa(r) ? `${esc(r.name)}<div class="small muted">학점/${esc(gpaScale(r))} → ${esc(r.max)}점</div>` : `${esc(r.name)}/${esc(r.max)}`, 'num')).join('')}
       ${th('ai', 'AI점수', 'num')}${th('total', `최종점수/${maxTotal()}`, 'num')}${th('status', '상태')}
     </tr></thead><tbody>${rows.map((s) => { const r = R.get(s.id); return `<tr data-id="${esc(s.id)}">
       <td data-rank>${rankCell(r)}</td>
@@ -327,14 +340,19 @@ function renderSubs() {
       <td>${esc(s.data.name || '')}</td>
       <td>${esc(s.data.dept || '')}</td>
       <td>${esc(s.data.student_id || '')} ${dups[String(s.data.student_id || '').trim()] > 1 ? '<span class="dup">중복</span>' : ''}</td>
-      ${man.map((m) => { const v = s.admin_scores ? s.admin_scores[m.id] : ''; return `<td class="num"><input type="number" class="mini" min="0" max="${esc(m.max)}" step="0.01"
-        data-man="${esc(m.id)}" data-sid="${esc(s.id)}" value="${v === undefined || v === null ? '' : esc(v)}" aria-label="${esc(m.name)}"></td>`; }).join('')}
+      ${man.map((m) => { const v = s.admin_scores ? s.admin_scores[m.id] : ''; const has = v !== undefined && v !== null && v !== '';
+        if (isGpa(m)) { const g = gpaRaw(s, m); return `<td class="num"><input type="number" class="mini" min="0" max="${esc(gpaScale(m))}" step="0.01"
+        data-man="${esc(m.id)}" data-sid="${esc(s.id)}" value="${esc(g)}" placeholder="학점" aria-label="${esc(m.name)} 학점(${esc(gpaScale(m))} 만점)">
+        <div class="small muted" data-conv="${esc(s.id)}:${esc(m.id)}">${has ? `→ ${esc(v)}점` : ''}</div></td>`; }
+        return `<td class="num"><input type="number" class="mini" min="0" max="${esc(m.max)}" step="0.01"
+        data-man="${esc(m.id)}" data-sid="${esc(s.id)}" value="${has ? esc(v) : ''}" aria-label="${esc(m.name)}"></td>`; }).join('')}
       <td class="num">${aiTotal(s) ?? '<span class="muted">-</span>'}</td>
       <td class="num" data-total>${totalCell(s, r)}</td>
       <td><span class="st st-${esc(s.status)}">${esc(STATUS_LABELS[s.status] || s.status)}</span></td>
     </tr>`; }).join('')}</tbody></table></div>
     <p class="small muted">${rows.length}건 표시 · 순위: 총점 → 동점자 처리 기준(${esc(tiebreakIds().map((id) => (rubricOf().find((r) => r.id === id) || {}).name).join(' > ') || '미설정')}) 순.
-      ${man.length ? `${esc(man.map((r) => r.name).join('·'))}은 표에서 바로 입력할 수 있습니다(입력 후 Tab/Enter).` : ''} 행을 누르면 상세 내용과 평가를 볼 수 있습니다.</p>`
+      ${man.length ? `${esc(man.map((r) => r.name).join('·'))}은 표에서 바로 입력할 수 있습니다(입력 후 Tab/Enter).` : ''}
+      ${man.filter(isGpa).map((r) => `${esc(r.name)}은 학점(${esc(gpaScale(r))} 만점)을 넣으면 ${esc(gpaRule(r))}로 환산됩니다.`).join(' ')} 행을 누르면 상세 내용과 평가를 볼 수 있습니다.</p>`
     : '<div class="card center muted">아직 접수된 신청서가 없습니다.</div>'}`;
 
   const q = qs('#q');
@@ -363,14 +381,22 @@ async function saveManual(inp) {
   const r = rubricOf().find((x) => x.id === inp.dataset.man);
   const raw = inp.value.trim();
   const v = raw === '' ? null : Number(raw);
-  if (v !== null && (Number.isNaN(v) || v < 0 || v > Number(r.max))) {
-    toast(`${r.name}: 0~${r.max}점 사이로 입력하세요.`, 'error'); inp.value = s.admin_scores?.[r.id] ?? ''; return;
+  const gpa = isGpa(r);
+  const lim = gpa ? gpaScale(r) : Number(r.max);
+  if (v !== null && (Number.isNaN(v) || v < 0 || v > lim)) {
+    toast(gpa ? `${r.name}: 학점은 0~${lim} 사이로 입력하세요.` : `${r.name}: 0~${r.max}점 사이로 입력하세요.`, 'error');
+    inp.value = gpa ? gpaRaw(s, r) : (s.admin_scores?.[r.id] ?? ''); return;
   }
   const scores = { ...(s.admin_scores || {}) };
-  if (v === null) delete scores[r.id]; else scores[r.id] = v;
+  if (v === null) { delete scores[r.id]; delete scores[r.id + GPA_SUFFIX]; }
+  else if (gpa) { scores[r.id + GPA_SUFFIX] = v; scores[r.id] = gpaToScore(r, v); }
+  else scores[r.id] = v;
   inp.disabled = true;
   try {
-    replaceSub(await api.updateSubmission(s.id, { admin_scores: scores }));
+    const row = await api.updateSubmission(s.id, { admin_scores: scores });
+    replaceSub(row);
+    const conv = qs(`[data-conv="${CSS.escape(s.id + ':' + r.id)}"]`);
+    if (conv) conv.textContent = row.admin_scores && row.admin_scores[r.id] !== undefined && row.admin_scores[r.id] !== null ? `→ ${row.admin_scores[r.id]}점` : '';
     refreshScores();
   } catch (e) { toast(e.message, 'error'); }
   inp.disabled = false;
@@ -459,14 +485,14 @@ function csvText(rows, includeSensitive, R) {
   const fields = (f.fields || []).filter((x) => !['section', 'signature'].includes(x.type));
   const rub = rubricOf();
   const head = ['순위', '접수번호', '접수일시', '상태', ...fields.map((x) => x.label),
-    ...rub.map((r) => `${r.name}(${r.max})`), 'AI 총점', '최종점수', 'AI 요약', '관리자 의견'];
+    ...rub.flatMap((r) => isGpa(r) ? [`${r.name} 학점(${gpaScale(r)} 만점)`, `${r.name}(${r.max})`] : [`${r.name}(${r.max})`]), 'AI 총점', '최종점수', 'AI 요약', '관리자 의견'];
   const lines = [head.map(csvCell).join(',')];
   for (const s of rows) {
     lines.push([
       R.get(s.id).complete ? R.get(s.id).rank + (R.get(s.id).tied ? '(동점)' : '') : '점수 미완료',
       s.receipt_no, fmtDateTime(s.created_at), STATUS_LABELS[s.status] || s.status,
       ...fields.map((x) => valueText(x, s.data[x.id], { maskSensitive: !includeSensitive })),
-      ...rub.map((r) => finalScore(s, r.id) ?? ''),
+      ...rub.flatMap((r) => isGpa(r) ? [gpaRaw(s, r), finalScore(s, r.id) ?? ''] : [finalScore(s, r.id) ?? '']),
       aiTotal(s) ?? '', R.get(s.id).complete ? R.get(s.id).total : '', s.ai_eval ? s.ai_eval.summary || '' : '', s.admin_comment || '',
     ].map(csvCell).join(','));
   }
@@ -518,8 +544,11 @@ function openDetail(id) {
             const ov = s.admin_scores ? s.admin_scores[r.id] : '';
             return `<tr><td><b>${esc(r.name)}</b><div class="small muted">배점 ${esc(r.max)}점</div></td>
               <td class="center">${r.manual ? '<span class="small muted">수기</span>' : a ? esc(a.score) : '-'}</td>
-              <td class="small">${r.manual ? '<span class="muted">관리자가 직접 입력하는 항목입니다.</span>' : a ? nl2br(a.comment || '') : '<span class="muted">미평가</span>'}</td>
-              <td><input type="number" min="0" max="${esc(r.max)}" step="0.01" data-rid="${esc(r.id)}" value="${ov === undefined || ov === null ? '' : esc(ov)}" placeholder="${a ? esc(a.score) : ''}"></td>
+              <td class="small">${isGpa(r) ? `<span class="muted">학점(${esc(gpaScale(r))} 만점)을 입력하면 ${esc(gpaRule(r))}로 환산해 반영합니다.</span>` : r.manual ? '<span class="muted">관리자가 직접 입력하는 항목입니다.</span>' : a ? nl2br(a.comment || '') : '<span class="muted">미평가</span>'}</td>
+              <td>${isGpa(r)
+                ? `<input type="number" min="0" max="${esc(gpaScale(r))}" step="0.01" data-rid="${esc(r.id)}" data-gpa="1" value="${esc(gpaRaw(s, r))}"
+                     placeholder="${gpaRaw(s, r) === '' && ov !== undefined && ov !== null && ov !== '' ? '기존 ' + esc(ov) + '점' : '학점'}"><div class="small muted">학점 / ${esc(gpaScale(r))}</div>`
+                : `<input type="number" min="0" max="${esc(r.max)}" step="0.01" data-rid="${esc(r.id)}" value="${ov === undefined || ov === null ? '' : esc(ov)}" placeholder="${a ? esc(a.score) : ''}">`}</td>
               <td class="center" data-final="${esc(r.id)}">${finalScore(s, r.id) ?? '-'}</td></tr>`;
           }).join('')}
           <tr class="total"><td>합계</td><td class="center">${aiTotal(s) ?? '-'}</td><td></td><td></td><td class="center" id="d-total">${s.total_score ?? '-'} / ${maxTotal()}</td></tr>
@@ -562,7 +591,9 @@ function openDetail(id) {
     let sum = 0, n = 0;
     rub.forEach((r) => {
       const inp = qs(`input[data-rid="${CSS.escape(r.id)}"]`, dr);
-      const v = inp.value !== '' ? Number(inp.value) : (aiFor(r.id) ? Number(aiFor(r.id).score) : null);
+      const legacy = isGpa(r) && gpaRaw(s, r) === '' && s.admin_scores && s.admin_scores[r.id] !== undefined && s.admin_scores[r.id] !== null && s.admin_scores[r.id] !== '' ? Number(s.admin_scores[r.id]) : null;
+      const v = inp.value !== '' ? (inp.dataset.gpa ? gpaToScore(r, inp.value) : Number(inp.value))
+        : legacy !== null ? legacy : (aiFor(r.id) ? Number(aiFor(r.id).score) : null);
       qs(`[data-final="${CSS.escape(r.id)}"]`, dr).textContent = v ?? '-';
       if (v !== null && !Number.isNaN(v)) { sum += v; n++; }
     });
@@ -574,8 +605,16 @@ function openDetail(id) {
     const scores = {};
     for (const r of rub) {
       const inp = qs(`input[data-rid="${CSS.escape(r.id)}"]`, dr);
-      if (inp.value === '') continue;
+      if (inp.value === '') {
+        // 학점 없이 예전에 점수만 넣은 건은 그대로 둠
+        if (isGpa(r) && gpaRaw(s, r) === '' && s.admin_scores && s.admin_scores[r.id] !== undefined && s.admin_scores[r.id] !== null) scores[r.id] = s.admin_scores[r.id];
+        continue;
+      }
       const v = Number(inp.value);
+      if (isGpa(r)) {
+        if (Number.isNaN(v) || v < 0 || v > gpaScale(r)) { toast(`${r.name}: 학점은 0~${gpaScale(r)} 사이로 입력하세요.`, 'error'); inp.focus(); return; }
+        scores[r.id + GPA_SUFFIX] = v; scores[r.id] = gpaToScore(r, v); continue;
+      }
       if (Number.isNaN(v) || v < 0 || v > Number(r.max)) { toast(`${r.name}: 0~${r.max}점 사이로 입력하세요.`, 'error'); inp.focus(); return; }
       scores[r.id] = v;
     }
@@ -957,7 +996,7 @@ async function selectionReport() {
   <table>
     <colgroup><col style="width:20%"><col><col style="width:9%"><col style="width:20%"></colgroup>
     <tr><th class="c">평가 항목</th><th class="c">평가 내용</th><th class="c">배점</th><th class="c">평가 방식</th></tr>
-    ${rub.map((r) => `<tr><td class="c">${esc(r.name)}</td><td>${esc(r.description || '')}</td><td class="c">${esc(r.max)}</td><td class="c nw">${r.manual ? '관리자 입력' : 'AI 참고·관리자 검토'}</td></tr>`).join('')}
+    ${rub.map((r) => `<tr><td class="c">${esc(r.name)}</td><td>${esc(r.description || '')}</td><td class="c">${esc(r.max)}</td><td class="c nw">${isGpa(r) ? `학점 환산<br>(${esc(gpaRule(r))})` : r.manual ? '관리자 입력' : 'AI 참고·관리자 검토'}</td></tr>`).join('')}
     <tr><th class="c" colspan="2">합계</th><th class="c">${maxTotal()}</th><th></th></tr>
   </table>
   <p class="small">동점자 처리: 총점이 같으면 ${tb.length ? esc(tb.join(' > ')) + ' 점수 순으로 비교' : '(기준 미설정)'}</p>
@@ -1260,13 +1299,14 @@ function renderRubric() {
   body.innerHTML = `
     <div class="card">
       <h2>평가 기준 <span class="small muted">(총 <span id="r-tot">${tot}</span>점)</span></h2>
-      <p class="small muted">AI가 항목별로 0~배점 사이 점수와 근거를 작성합니다. "수기 입력"으로 지정한 항목(예: 직전학기 성적)은 AI가 평가하지 않으며, 관리자가 접수 현황 표 또는 상세 화면에서 직접 입력합니다. 모든 항목은 관리자가 점수를 수정할 수 있습니다.</p>
+      <p class="small muted">AI가 항목별로 0~배점 사이 점수와 근거를 작성합니다. "수기 입력"으로 지정한 항목(예: 직전학기 성적)은 AI가 평가하지 않으며, 관리자가 접수 현황 표 또는 상세 화면에서 직접 입력합니다. "학점 환산"을 함께 켜면 학점(4.5 만점)을 입력받아 학점 ÷ 4.5 × 배점으로 환산합니다. 모든 항목은 관리자가 점수를 수정할 수 있습니다.</p>
       <div class="rub small muted" style="font-weight:700"><div>평가 항목</div><div>세부 평가 기준(AI 판단 기준)</div><div>배점</div><div>입력 방식</div><div></div></div>
       <div id="rlist">${d.rubric.map((r, i) => `<div class="rub" data-i="${i}">
         <input type="text" data-k="name" value="${esc(r.name)}" placeholder="항목명">
         <textarea data-k="description" style="min-height:44px" placeholder="무엇을 기준으로 평가할지">${esc(r.description || '')}</textarea>
         <input type="number" min="1" data-k="max" value="${esc(r.max)}">
-        <label class="small" style="padding-top:8px"><input type="checkbox" data-k="manual" ${r.manual ? 'checked' : ''}> 수기 입력</label>
+        <div class="small" style="padding-top:8px"><label><input type="checkbox" data-k="manual" ${r.manual ? 'checked' : ''}> 수기 입력</label>
+          ${r.manual ? `<br><label title="학점(4.5 만점)을 입력하면 학점 ÷ 4.5 × 배점으로 환산"><input type="checkbox" data-k="gpa" ${r.gpa ? 'checked' : ''}> 학점 환산(4.5 만점)</label>` : ''}</div>
         <button class="iconbtn" data-del="${i}" title="삭제">✕</button></div>`).join('')}</div>
       <button class="btn ghost sm" id="r-add">+ 평가 항목 추가</button>
     </div>
@@ -1295,7 +1335,8 @@ function renderRubric() {
     const r = d.rubric[Number(row.dataset.i)];
     qsa('[data-k]', row).forEach((inp) => inp.addEventListener(inp.type === 'checkbox' ? 'change' : 'input', () => {
       const k = inp.dataset.k;
-      if (k === 'manual') { if (inp.checked) r.manual = true; else delete r.manual; markDirty(); renderRubric(); return; }
+      if (k === 'manual') { if (inp.checked) r.manual = true; else { delete r.manual; delete r.gpa; delete r.gpa_scale; } markDirty(); renderRubric(); return; }
+      if (k === 'gpa') { if (inp.checked) { r.gpa = true; r.gpa_scale = 4.5; } else { delete r.gpa; delete r.gpa_scale; } markDirty(); return; }
       r[k] = k === 'max' ? Number(inp.value) : inp.value;
       if (k === 'max') qs('#r-tot').textContent = d.rubric.reduce((a, x) => a + (Number(x.max) || 0), 0);
       markDirty();

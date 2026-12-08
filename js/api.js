@@ -233,7 +233,7 @@ const store = {
 };
 
 // 데모 데이터 버전: 양식 기본값을 바꾸면 올려서 이전 미리보기 데이터를 새 양식으로 교체
-const DEMO_VERSION = '2026-12-01-r8';
+const DEMO_VERSION = '2026-12-08-r9';
 
 function sampleSubs(f) {
   const now = Date.now();
@@ -241,18 +241,18 @@ function sampleSubs(f) {
     id: uid(), form_id: f.id, receipt_no: `예시-${String(i).padStart(3, '0')}`,
     data: { gender: i % 2 ? '남' : '여', note: '본과정, 2학년', privacy: true, pledge: true, ...d },
     fields_snapshot: f.fields, status: 'submitted', ai_eval: null,
-    admin_scores: gpa === null ? {} : { r_gpa: gpa }, admin_comment: '', total_score: null,
+    admin_scores: gpa === null ? {} : { r_gpa: Math.round((gpa / 4.5) * 20 * 100) / 100, r_gpa__gpa: gpa }, admin_comment: '', total_score: null,
     created_at: new Date(now - i * 3600e3).toISOString(), updated_at: new Date(now - i * 3600e3).toISOString(),
   });
   return [
     mk(1, { name: '예시학생A', dept: '전기전자공학과', student_id: '2024000001', phone: '010-0000-0001', email: 'a@example.com',
       linked: '캡스톤디자인 수업에서 스마트팜 환경센서 모듈을 설계하고, 교내 작품전시회에서 장려상을 받았습니다. 아두이노와 라즈베리파이를 활용한 데이터 수집 경험이 있습니다.',
       motive: '임베디드 시스템 분야로 취업하고 싶어 실무 중심 교육이 필요하다고 느꼈습니다. 센서 데이터 처리 역량을 더 키우고자 지원합니다.',
-      plan: '프로그램에서 배운 IoT 통신 기술을 졸업작품에 적용해 원격 모니터링 기능을 추가하고, 결과를 공모전에 출품할 예정입니다.' }, 18),
+      plan: '프로그램에서 배운 IoT 통신 기술을 졸업작품에 적용해 원격 모니터링 기능을 추가하고, 결과를 공모전에 출품할 예정입니다.' }, 4.1),
     mk(2, { name: '예시학생B', dept: '기계공학과', student_id: '2024000002', phone: '010-0000-0002', email: 'b@example.com',
       linked: '창업동아리에서 3D프린터를 활용한 보조기구 시제품을 제작했습니다.',
       motive: '제품 설계 역량을 높이고 싶습니다.',
-      plan: '시제품을 개선하겠습니다.' }, 16),
+      plan: '시제품을 개선하겠습니다.' }, 3.6),
     mk(3, { name: '예시학생C', dept: '컴퓨터공학과', student_id: '2024000003', phone: '010-0000-0003', email: 'c@example.com',
       linked: '교과 프로젝트로 웹 기반 출결 관리 시스템을 팀으로 개발했고 백엔드 API를 맡았습니다. 학과 해커톤에 참가해 본선에 진출했습니다.',
       motive: 'AI 서비스 개발 과정을 직접 경험해 보고 싶고, 팀 프로젝트에서 부족했던 배포·운영 경험을 쌓고자 지원합니다.',

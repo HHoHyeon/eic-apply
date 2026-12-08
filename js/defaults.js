@@ -66,8 +66,8 @@ export function defaultFields() {
 export function defaultRubric() {
   // 「2026 참가학생 선발 평가 기준」
   return [
-    { id: 'r_gpa',    name: '직전학기 성적',   max: 20, manual: true,
-      description: '직전학기 성적(4.5점 만점 기준) - 관리자 수기 입력' },
+    { id: 'r_gpa',    name: '직전학기 성적',   max: 20, manual: true, gpa: true, gpa_scale: 4.5,
+      description: '직전학기 성적(4.5점 만점 기준) - 관리자가 학점을 입력하면 배점으로 환산' },
     { id: 'r_fit',    name: '프로그램 적합성', max: 30,
       description: '전공 및 보유 역량과 프로그램의 연관성, 참여 적합성' },
     { id: 'r_motive', name: '지원동기',        max: 20,
